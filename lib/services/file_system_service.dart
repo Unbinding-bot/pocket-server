@@ -1,7 +1,7 @@
 // lib/services/file_system_service.dart
 import 'dart:io';
 import 'package:path_provider/path_provider.dart';
-import 'package:PocketServer/services/debug_logger.dart';
+import 'package:pocket_server/services/debug_logger.dart';
 
 /// Storage location requirements
 enum LocationRequirement {
@@ -67,6 +67,9 @@ class FileSystemService {
 
   bool _initialized = false;
 
+  /// Check if the service has been initialized
+  bool get isInitialized => _initialized;
+
   /// Initialize the file system service
   /// Discovers and tests all available storage locations
   Future<void> initialize() async {
@@ -108,7 +111,7 @@ class FileSystemService {
 
     // 2. External app-specific storage
     try {
-      final externalDir = Directory('/sdcard/Android/data/com.PocketServer/files');
+      final externalDir = Directory('/sdcard/Android/data/com.pocket_server/files');
       if (!await externalDir.exists()) {
         await externalDir.create(recursive: true);
       }
@@ -297,6 +300,19 @@ class FileSystemService {
       _pathRegistry.entries.map((e) => MapEntry(e.key, e.value.resolvedPath ?? 'unresolved'))
     );
   }
+
+  /// Check if a path key is registered
+  bool isPathRegistered(String key) {
+    return _pathRegistry.containsKey(key);
+  }
+
+  /// Get all available storage locations
+  List<StorageLocation> getAvailableLocations() {
+    return List.unmodifiable(_availableLocations);
+  }
+
+  /// Get currently selected storage location
+  StorageLocation? get selectedLocation => _selectedLocation;
 
   // ============================================================
   // FILE OPERATIONS
