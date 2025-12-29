@@ -5,6 +5,7 @@ import 'package:archive/archive_io.dart';
 import 'package:PocketServer/services/debug_logger.dart';
 import 'package:PocketServer/services/popup_service.dart';
 import 'package:PocketServer/services/file_system_service.dart';
+import 'package:PocketServer/services/native_java_executor.dart';
 
 class JavaDownloader {
   static const String jdkUrl = 

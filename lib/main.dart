@@ -7,6 +7,7 @@ import 'package:PocketServer/services/debug_logger.dart';
 import 'package:PocketServer/services/popup_service.dart';
 import 'package:PocketServer/services/permission_handler.dart';
 import 'package:PocketServer/services/file_system_service.dart';
+import 'package:PocketServer/services/native_java_executor.dart';
 
 void main() => runApp(MyApp());
 
@@ -43,6 +44,7 @@ class _JavaTestScreenState extends State<JavaTestScreen> {
   final _logger = DebugLogger();
   final _popup = PopupService();
   final _fs = FileSystemService();
+  final _nativeExecutor = NativeJavaExecutor();
 
   @override
   void initState() {
@@ -261,78 +263,81 @@ class _JavaTestScreenState extends State<JavaTestScreen> {
     });
 
     try {
-      final appDir = await getApplicationDocumentsDirectory();
-      final javaPath = "${appDir.path}/bin/jdk/bin/java";
-
-      _logger.info("Checking Java at: $javaPath");
-
-      final javaFile = File(javaPath);
-      if (!await javaFile.exists()) {
-        _logger.error("Java binary not found at: $javaPath");
-        
-        await _popup.showErrorDialog(
-          title: 'Java Not Found',
-          message: 'Java binary does not exist at:\n$javaPath\n\nPlease run "Step 1: Download Java" first.',
-        );
-        return;
-      }
-
-      _logger.info("Running: java -version");
+      await _fs.initialize();
       
+      _logger.info("Testing Java installation...");
+
+      // Check if native launcher is available
+      final hasNativeLauncher = await _nativeExecutor.isAvailable();
+      _logger.info("Native launcher available: $hasNativeLauncher");
+
       // Show loading while testing
       _popup.showLoading(message: "Testing Java...", canMinimize: false);
       
-      ProcessResult result;
-      
-      // Try Method 1: Direct execution
-      try {
-        _logger.info("Attempt 1: Direct execution");
-        result = await Process.run(javaPath, ['-version']);
-      } catch (e) {
-        _logger.warning("Direct execution failed: $e");
-        
-        // Try Method 2: Via sh wrapper
+      String versionInfo = '';
+      bool testPassed = false;
+
+      if (hasNativeLauncher) {
+        // Test with native launcher (preferred)
+        _logger.info("Testing with native launcher...");
         try {
-          _logger.info("Attempt 2: Via sh wrapper");
-          result = await Process.run('sh', ['$javaPath.sh', '-version']);
-        } catch (e2) {
-          _logger.warning("Sh wrapper failed: $e2");
+          final result = await _nativeExecutor.executeJava(['-version']);
           
-          // Try Method 3: Via /system/bin/sh
-          _logger.info("Attempt 3: Via system shell");
-          result = await Process.run('/system/bin/sh', [javaPath, '-version']);
+          if (result.success || result.stderr.contains('version')) {
+            testPassed = true;
+            versionInfo = result.stderr.split('\n').first;
+            _logger.success("Java test successful via native launcher: $versionInfo");
+          } else {
+            throw Exception("Exit code: ${result.exitCode}");
+          }
+        } catch (e) {
+          _logger.warning("Native launcher test failed: $e");
         }
       }
 
-      final output = result.stderr.toString().trim();
-      final stdoutput = result.stdout.toString().trim();
+      if (!testPassed && _fs.canExecute) {
+        // Fallback to direct execution
+        _logger.info("Testing with direct execution...");
+        try {
+          final javaPath = _fs.getPath('java_binary');
+          final result = await Process.run(javaPath, ['-version']);
+          
+          if (result.exitCode == 0 || result.stderr.toString().contains('version')) {
+            testPassed = true;
+            versionInfo = result.stderr.toString().split('\n').first;
+            _logger.success("Java test successful via direct execution: $versionInfo");
+          }
+        } catch (e) {
+          _logger.error("Direct execution test failed: $e");
+        }
+      }
 
       // Close loading
       _popup.closeDialog();
 
-      if (result.exitCode == 0) {
-        final version = output.split('\n').first;
-        _logger.success("Java test successful: $version");
-        
+      if (testPassed) {
         await _popup.showSuccessDialog(
           title: '✓ Java Works!',
-          message: 'Java is working correctly!\n\nVersion: $version\n\nFull output:\n$output${stdoutput.isNotEmpty ? '\n\nStdout:\n$stdoutput' : ''}',
+          message: 'Java is working correctly!\n\n'
+              'Version: $versionInfo\n\n'
+              'Execution method: ${hasNativeLauncher ? 'Native Launcher (NDK)' : 'Direct Execution'}',
         );
         
         setState(() {
           _statusText = 'Java is working! ✓';
         });
       } else {
-        _logger.error("Java test failed with exit code: ${result.exitCode}");
-        
         await _popup.showErrorDialog(
-          title: 'Java Error',
-          message: 'Java returned an error.\n\nExit code: ${result.exitCode}\n\nStderr: $output\nStdout: $stdoutput',
+          title: 'Java Test Failed',
+          message: 'Could not execute Java.\n\n'
+              'Native launcher: ${hasNativeLauncher ? 'Available' : 'Not available'}\n'
+              'Direct execution: ${_fs.canExecute ? 'Possible' : 'Not possible (noexec)'}\n\n'
+              'Check the debug console for details.',
         );
       }
     } catch (e) {
       _logger.error("Java test error: $e");
-      _popup.closeDialog(); // Make sure to close loading if error
+      _popup.closeDialog();
       
       await _popup.showErrorDialog(
         title: 'Test Failed',
