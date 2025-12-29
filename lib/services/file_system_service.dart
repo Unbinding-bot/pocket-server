@@ -1,7 +1,7 @@
 // lib/services/file_system_service.dart
 import 'dart:io';
 import 'package:path_provider/path_provider.dart';
-import 'package:pocket_server/services/debug_logger.dart';
+import 'package:PocketServer/services/debug_logger.dart';
 
 /// Storage location requirements
 enum LocationRequirement {
@@ -111,7 +111,7 @@ class FileSystemService {
 
     // 2. External app-specific storage
     try {
-      final externalDir = Directory('/sdcard/Android/data/com.pocket_server/files');
+      final externalDir = Directory('/sdcard/Android/data/com.PocketServer/files');
       if (!await externalDir.exists()) {
         await externalDir.create(recursive: true);
       }

@@ -1,7 +1,7 @@
 // lib/services/native_java_executor.dart
 import 'package:flutter/services.dart';
-import 'package:pocket_server/services/debug_logger.dart';
-import 'package:pocket_server/services/file_system_service.dart';
+import 'package:PocketServer/services/debug_logger.dart';
+import 'package:PocketServer/services/file_system_service.dart';
 import 'dart:io';
 
 /// Native Java executor that bypasses noexec restrictions
@@ -11,7 +11,7 @@ class NativeJavaExecutor {
   factory NativeJavaExecutor() => _instance;
   NativeJavaExecutor._internal();
 
-  static const _platform = MethodChannel('com.pocket_server/native_launcher');
+  static const _platform = MethodChannel('com.PocketServer/native_launcher');
   final _logger = DebugLogger();
   final _fs = FileSystemService();
 
@@ -133,7 +133,7 @@ class NativeJavaExecutor {
       final javaHome = _fs.getPath('java_jdk');
       
       // Use event channel for streaming output
-      const eventChannel = EventChannel('com.pocket_server/java_output');
+      const eventChannel = EventChannel('com.PocketServer/java_output');
       
       // Start execution
       _platform.invokeMethod('executeJavaStreaming', {
