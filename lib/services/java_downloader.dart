@@ -306,6 +306,7 @@ class JavaDownloader {
       int downloaded = 0;
       final totalBytes = response.contentLength ?? 0;
       int lastProgressUpdate = 0;
+      double lastReportedProgress = 0.0;
       
       _logger.info("Downloading ${(totalBytes / 1024 / 1024).toStringAsFixed(1)} MB");
       
@@ -319,14 +320,21 @@ class JavaDownloader {
         downloaded += chunk.length;
         
         if (totalBytes > 0 && onProgress != null) {
-          onProgress!(downloaded / totalBytes);
+          // Calculate progress and ensure it reaches 1.0
+          final progress = downloaded / totalBytes;
+          
+          // Only update if progress changed significantly (0.5% or more)
+          if ((progress - lastReportedProgress) >= 0.005) {
+            onProgress!(progress);
+            lastReportedProgress = progress;
+          }
         }
         
         // Log progress every 10MB
         if (downloaded - lastProgressUpdate >= 10 * 1024 * 1024) {
           lastProgressUpdate = downloaded;
           final msg = "Downloaded: ${(downloaded / 1024 / 1024).toStringAsFixed(1)} MB" +
-                (totalBytes > 0 ? " / ${(totalBytes / 1024 / 1024).toStringAsFixed(1)} MB" : "");
+                (totalBytes > 0 ? " / ${(totalBytes / 1024 / 1024).toStringAsFixed(1)} MB (${(downloaded * 100 / totalBytes).toStringAsFixed(1)}%)" : "");
           _logger.info(msg);
         }
       }
@@ -334,11 +342,19 @@ class JavaDownloader {
       await sink.flush();
       await sink.close();
       
+      // Force 100% progress at the end
+      if (onProgress != null) {
+        onProgress!(1.0);
+      }
+      
       _logger.success("Download complete: ${(downloaded / 1024 / 1024).toStringAsFixed(1)} MB");
       
-      // Verify file size
-      if (totalBytes > 0 && downloaded != totalBytes) {
-        throw Exception('Download incomplete: got $downloaded bytes, expected $totalBytes bytes');
+      // Verify file was downloaded completely
+      final actualSize = await file.length();
+      _logger.info("Downloaded: $downloaded bytes, File size: $actualSize bytes, Expected: $totalBytes bytes");
+      
+      if (totalBytes > 0 && actualSize < totalBytes) {
+        throw Exception('Download incomplete: got $actualSize bytes, expected $totalBytes bytes');
       }
       
     } catch (e) {
