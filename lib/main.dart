@@ -2,12 +2,12 @@
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'dart:io';
-import 'package:PocketServer/services/java_downloader.dart';
-import 'package:PocketServer/services/debug_logger.dart';
-import 'package:PocketServer/services/popup_service.dart';
-import 'package:PocketServer/services/permission_handler.dart';
-import 'package:PocketServer/services/file_system_service.dart';
-import 'package:PocketServer/services/native_java_executor.dart';
+import 'package:PockeServer/services/java_downloader.dart';
+import 'package:PockeServer/services/debug_logger.dart';
+import 'package:PockeServer/services/popup_service.dart';
+import 'package:PockeServer/services/permission_handler.dart';
+import 'package:PockeServer/services/file_system_service.dart';
+import 'package:PockeServer/services/native_java_executor.dart';
 
 void main() => runApp(MyApp());
 
