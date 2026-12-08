@@ -1,51 +1,32 @@
 plugins {
     id("com.android.application")
-    id("kotlin-android")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
+    // It applies kotlin-android itself (android.builtInKotlin=false).
     id("dev.flutter.flutter-gradle-plugin")
 }
 
 android {
-    namespace = "com.PocketServer"
-    compileSdk = flutter.compileSdkVersion
-    ndkVersion = flutter.ndkVersion
+    namespace = "com.pocketserver"
+    // Plugin requirements: file_picker's flutter_plugin_android_lifecycle demands
+    // consumers compile against API 36+ (a build-time API surface only — the
+    // ADR-0001 targetSdk 28 pin below is untouched and unaffected).
+    compileSdk = 34
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_11
-        targetCompatibility = JavaVersion.VERSION_11
-    }
-
-    kotlinOptions {
-        jvmTarget = JavaVersion.VERSION_11.toString()
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID[](https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.PocketServer"
-        // You can update the following values to match your application needs.
-        // For more information, see: https://flutter.dev/to/review-gradle-config.
+        // ADR-0001: sideload-only distribution. targetSdk is pinned at 28 so the
+        // untrusted_app_27 SELinux domain keeps exec permission on app-writable
+        // storage — the whole architecture depends on it. Do not raise without
+        // superseding ADR-0001.
         minSdk = flutter.minSdkVersion
-        targetSdk = flutter.targetSdkVersion
+        targetSdk = 28
         versionCode = flutter.versionCode
         versionName = flutter.versionName
-
-        ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")  // or abiFilters("arm64-v8a", "armeabi-v7a")
-        }
-
-        externalNativeBuild {
-            cmake {
-                cppFlags += "-std=c++17"  // Adds the flag (you can use = "-std=c++17" to set directly)
-                arguments += listOf("-DANDROID_STL=c++_shared")
-            }
-        }
-    }
-
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")  // Recommended: use file() for Path
-            version = "3.10.2"
-        }
     }
 
     buildTypes {
@@ -54,6 +35,12 @@ android {
             // Signing with the debug keys for now, so `flutter run --release` works.
             signingConfig = signingConfigs.getByName("debug")
         }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
     }
 }
 
