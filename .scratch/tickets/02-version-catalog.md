@@ -19,4 +19,4 @@ The version catalog: the data-driven map from Minecraft version → required JDK
 
 ## Blocked by
 
-- #2 (baseline skeleton)
+- #01 (baseline skeleton)

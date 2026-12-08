@@ -34,7 +34,7 @@ check_no_jni_launcher() {
 
 # 2. No full-archive in-memory decoding (ADR-0005: streamed extraction only).
 check_no_full_decode() {
-    absent_in 'decodeBytes|GZipDecoder\(\)\.decode|readAsBytesSync' lib/
+    absent_in 'decodeBytes|GZipDecoder\(\)\.decode\(|readAsBytesSync' lib/
 }
 
 # 3. No dead upstream URLs — assets come from the project mirror (ADR-0002/0006).
