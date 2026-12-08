@@ -7,10 +7,10 @@ plugins {
 
 android {
     namespace = "com.pocketserver"
-    // Plugin requirements: file_picker's flutter_plugin_android_lifecycle demands
-    // consumers compile against API 36+ (a build-time API surface only — the
-    // ADR-0001 targetSdk 28 pin below is untouched and unaffected).
-    compileSdk = 34
+    // Plugin requirements: flutter_plugin_android_lifecycle and
+    // shared_preferences_android demand 36+, jni/jni_flutter 35 (a build-time
+    // API surface only — the ADR-0001 targetSdk 28 pin below is untouched).
+    compileSdk = 36
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

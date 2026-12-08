@@ -4,6 +4,11 @@
 # Exits non-zero on any failure. CI and later tickets reuse this script.
 set -u
 
+# Fail closed: a missing rg would make every `! rg` predicate report success.
+command -v rg >/dev/null 2>&1 || { echo "FAIL rg (ripgrep) is required"; exit 2; }
+command -v grep >/dev/null 2>&1 || { echo "FAIL grep is required"; exit 2; }
+[ -r pubspec.yaml ] || { echo "FAIL pubspec.yaml is not readable"; exit 2; }
+
 fail=0
 
 check() {

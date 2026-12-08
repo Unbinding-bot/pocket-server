@@ -1,1 +1,5 @@
+# Normalize the whole Android layer to LF — mixed endings caused whole-file
+# diffs on every save across platforms.
+*.kts text eol=lf
+*.properties text eol=lf
 android/gradlew text eol=lf

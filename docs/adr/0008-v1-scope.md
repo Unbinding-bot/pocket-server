@@ -37,6 +37,10 @@
 - The C++/JNI native launcher (ADR-0002) and the 3-location storage registry.
 - Kept: `http`, `archive` (v3, ADR-0005), `file_picker`, `shared_preferences`,
   `google_fonts`, `path_provider`, `permission_handler`.
+- Added 2026-12-09: `material_ui` — Flutter 3.50's SDK Material library
+  (`package:flutter/material.dart`) is deprecated in favor of this package
+  (analyzer: `deprecated_member_use` after 3.47.0-0.0.pre). Same design system,
+  maintained out-of-tree; kept set grows by one, nothing else changes.
 
 ## Consequences
 

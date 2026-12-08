@@ -5,7 +5,9 @@ publish_to: 'none'
 version: 1.0.0+1
 
 environment:
-  sdk: '>=3.4.0 <4.0.0'
+  # Floor set by the resolved dependency set (shared_preferences needs ^3.11,
+  # google_fonts ^3.9, path_provider ^3.10); matches the installed Dart 3.14.
+  sdk: '>=3.11.0 <4.0.0'
 
 dependencies:
   flutter:
@@ -24,8 +26,8 @@ dependencies:
   http: ^1.2.2                 # Acquisition pipeline downloads (ADR-0004)
 
   # --- UI ---
-  google_fonts: ^6.2.1         # Terminal/console aesthetic fonts
-  material_ui: ^1.13.0
+  google_fonts: ^6.2.1         # Terminal/console aesthetic fonts (ADR-0008 kept)
+  material_ui: ^1.13.0         # Flutter 3.50 deprecates flutter/material.dart in favor of this (ADR-0008, added 2026-12-09)
 
 dev_dependencies:
   flutter_test:

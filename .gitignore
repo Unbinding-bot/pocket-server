@@ -42,6 +42,7 @@ android/app/debug
 android/app/profile
 android/app/release
 android/.gradle/
+android/build/
 android/local.properties
 
 # iOS related
