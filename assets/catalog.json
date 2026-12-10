@@ -2,18 +2,35 @@
   "minecraft_versions": {
     "1.16.5": {
       "jdk_major": 8,
-      "mirror": "shiraishi-8.0.412.tar.gz",
-      "sha512": "REPLACE_WITH_REAL_CHECKSUM_FROM_GITHUB_RELEASES — sha512 of shiraishi-8.0.412.tar.gz"
+      "mirror": "https://github.com/Unbinding-bot/pocket-server/releases/download/jre-mirror/shiraishi-jre8.tar.gz",
+      "sha512": "076e3a49e5436d5b2a2da97089dd53bb804ff71598c9e2746c18ecdfc7ab4048cc98fb1ef169d6405ad1618c0f30d2d32cdc1f8c36f05a78d555b5902b10d7a7"
     },
     "1.17": {
       "jdk_major": 17,
-      "mirror": "shiraishi-17.0.12.tar.gz",
-      "sha512": "REPLACE_WITH_REAL_CHECKSUM_FROM_GITHUB_RELEASES — sha512 of shiraishi-17.0.12.tar.gz"
+      "mirror": "https://github.com/Unbinding-bot/pocket-server/releases/download/jre-mirror/shiraishi-jre17.tar.gz",
+      "sha512": "972eeed2e8ad9a2e29d5499bd413fe42921d31a4c2b08ab73fda49f66b310dab10ff887f95d490ca4b21dfe446d938e1fb4b8d06c429ebd8171de09ab163f802"
     },
     "1.20.5": {
       "jdk_major": 21,
-      "mirror": "shiraishi-21.0.3.tar.gz",
-      "sha512": "REPLACE_WITH_REAL_CHECKSUM_FROM_GITHUB_RELEASES — sha512 of shiraishi-21.0.3.tar.gz"
+      "mirror": "https://github.com/Unbinding-bot/pocket-server/releases/download/jre-mirror/shiraishi-jre21.tar.gz",
+      "sha512": "3b77050f7d6505daedbc1ab364a48ab6e48eee019e291c151ace702e4eda48b2e9b8db406bc363fb02e032e53d376c94355ca81ce245cf5dc7dbdd2940c7c679"
+    }
+  },
+  "server_jars": {
+    "1.16.5": {
+      "url": "https://piston-data.mojang.com/v1/objects/1b557e7b033b583cd9f66746b7a9ab1ec1673ced/server.jar",
+      "sha1": "1b557e7b033b583cd9f66746b7a9ab1ec1673ced",
+      "size": 37962360
+    },
+    "1.17": {
+      "url": "https://piston-data.mojang.com/v1/objects/0a269b5f2c5b93b1712d0f5dc43b6182b9ab254e/server.jar",
+      "sha1": "0a269b5f2c5b93b1712d0f5dc43b6182b9ab254e",
+      "size": 43621201
+    },
+    "1.20.5": {
+      "url": "https://piston-data.mojang.com/v1/objects/79493072f65e17243fd36a699c9a96b4381feb91/server.jar",
+      "sha1": "79493072f65e17243fd36a699c9a96b4381feb91",
+      "size": 51424012
     }
   }
 }

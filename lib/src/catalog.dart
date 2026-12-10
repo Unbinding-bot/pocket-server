@@ -2,13 +2,18 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:pocket_server/src/model/minecraft_version.dart';
+import 'package:pocket_server/src/model/server_jar.dart';
 
-/// The version catalog mapping from Minecraft version to its required runtime.
+/// The version catalog: Minecraft version → required runtime, and
+/// Minecraft version → vanilla server jar download.
 @immutable
 class MinecraftVersionCatalog {
-  const MinecraftVersionCatalog(this.versions);
+  const MinecraftVersionCatalog(this.versions, {this.serverJars = const {}});
 
   final Map<MinecraftVersion, VersionData> versions;
+
+  /// Vanilla server jar download per Minecraft version (exact keys only).
+  final Map<MinecraftVersion, ServerJarData> serverJars;
 
   /// Find the version data for a given Minecraft version string.
   /// Throws an [ArgumentError] if the version is completely unsupported.
@@ -43,6 +48,12 @@ class MinecraftVersionCatalog {
     throw StateError('Catalog is empty');
   }
 
+  /// Exact-match server jar data for a Minecraft version string, or null.
+  ServerJarData? findServerJar(String versionStr) {
+    final version = MinecraftVersion.parse(versionStr);
+    return serverJars[version];
+  }
+
   /// Load catalog from assets.
   static Future<MinecraftVersionCatalog> loadFromBundle() async {
     final json = await rootBundle.loadString('assets/catalog.json');
@@ -52,11 +63,16 @@ class MinecraftVersionCatalog {
   /// Factory to load from a JSON map.
   factory MinecraftVersionCatalog.fromJson(Map<String, dynamic> json) {
     final map = json['minecraft_versions'] as Map<String, dynamic>;
+    final jars = json['server_jars'] as Map<String, dynamic>?;
     return MinecraftVersionCatalog(
       map.map((k, v) => MapEntry(
             MinecraftVersion.parse(k),
             VersionData.fromJson(v as Map<String, dynamic>),
           )),
+      serverJars: jars == null
+          ? const {}
+          : jars.map((k, v) =>
+              MapEntry(MinecraftVersion.parse(k), ServerJarData.fromJson(v as Map<String, dynamic>))),
     );
   }
 }

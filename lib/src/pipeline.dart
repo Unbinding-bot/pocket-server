@@ -7,7 +7,7 @@ import 'package:crypto/crypto.dart';
 import 'package:ffi/ffi.dart';
 import 'package:http/http.dart' as http;
 
-/// The single acquisition pipeline per ADR-0004/0005.
+/// The single acquisition pipeline per ADR-0004/0005 — archive flavor.
 ///
 /// Free-disk check → stream-download (HTTP Range resume, progress events) →
 /// SHA-512 gate → streamed extraction on a background isolate with tar mode
@@ -96,6 +96,69 @@ Future<String> acquireComponent({
   }
 }
 
+/// Acquire a single-file component (the vanilla server jar) through the same
+/// pipeline stages minus extraction: marker-idempotent free-disk check →
+/// streamed Range-resumable download → SHA-1 gate (Mojang's published digest)
+/// → atomic rename into place. Every executable or game-data component reaches
+/// the device through this one path (ADR-0004: one acquisition code path).
+///
+/// Returns the final file path ([targetPath]).
+Future<String> acquireFile({
+  required String url,
+  required String sha1Hash,
+  required String targetPath,
+  void Function(double progress)? onProgress,
+  http.Client? client,
+  int minFreeBytes = kMinFreeSpaceBytes,
+  Duration connectTimeout = const Duration(seconds: 30),
+}) async {
+  // Idempotency: existing verified file + sidecar marker is a completed install.
+  final marker = File('$targetPath.installed');
+  if (await marker.exists() && await File(targetPath).exists()) {
+    onProgress?.call(1.0);
+    return targetPath;
+  }
+
+  final tempPath = '$targetPath.download.tmp';
+  await Directory(File(targetPath).parent.path).create(recursive: true);
+
+  // Free-disk gate, same ordering rule as acquireComponent.
+  final free = _freeDiskSpace(File(targetPath).parent.path);
+  if (free >= 0 && free < minFreeBytes) {
+    throw InsufficientSpaceException(minFreeBytes, free);
+  }
+
+  final ownedClient = client ?? http.Client();
+  try {
+    await _downloadWithResume(
+      url,
+      tempPath,
+      ownedClient,
+      onProgress,
+      connectTimeout: connectTimeout,
+    );
+
+    // SHA-1 gate (Mojang publishes SHA-1 for server jars). Mismatch = delete.
+    final actual = await _sha1OfFile(tempPath);
+    if (actual != sha1Hash) {
+      await _safeDelete(tempPath);
+      throw ChecksumMismatchException(
+          digestName: 'SHA-1', url: url, expected: sha1Hash, actual: actual);
+    }
+
+    // Atomic move into place, then the marker records completion.
+    await File(tempPath).rename(targetPath);
+    await marker.writeAsString(
+      'installed=${DateTime.now().toUtc().toIso8601String()}\nurl=$url\nsha1=$sha1Hash\n',
+    );
+
+    onProgress?.call(1.0);
+    return targetPath;
+  } finally {
+    if (client == null) ownedClient.close();
+  }
+}
+
 /// Raised when the free-disk check refuses to start a download.
 class InsufficientSpaceException implements Exception {
   InsufficientSpaceException(this.requiredBytes, this.availableBytes);
@@ -111,15 +174,24 @@ class InsufficientSpaceException implements Exception {
 
 /// Raised when the downloaded archive does not match the catalog checksum.
 class ChecksumMismatchException implements Exception {
-  ChecksumMismatchException({required this.url, required this.expected, required this.actual});
+  ChecksumMismatchException({
+    required this.url,
+    required this.expected,
+    required this.actual,
+    this.digestName = 'SHA-512',
+  });
 
+  /// Which digest the gate used ("SHA-512" for runtime archives, "SHA-1" for
+  /// Mojang server jars) — surfaced in the message so a mismatch names the
+  /// actual gate that failed.
+  final String digestName;
   final String url;
   final String expected;
   final String actual;
 
   @override
   String toString() =>
-      'Checksum mismatch for $url: the downloaded file failed SHA-512 verification '
+      'Checksum mismatch for $url: the downloaded file failed $digestName verification '
       '(expected $expected, got $actual). The download was deleted; retry to fetch a fresh copy.';
 }
 
@@ -217,6 +289,15 @@ Future<void> _downloadWithResume(
 Future<String> _sha512OfFile(String path) {
   return Isolate.run(() async {
     final digest = await sha512.bind(File(path).openRead()).first;
+    return digest.toString();
+  });
+}
+
+/// SHA-1 of a file, streamed, inside a background isolate (Mojang publishes
+/// SHA-1 digests for server jars).
+Future<String> _sha1OfFile(String path) {
+  return Isolate.run(() async {
+    final digest = await sha1.bind(File(path).openRead()).first;
     return digest.toString();
   });
 }
