@@ -69,9 +69,9 @@ void main() {
       }
     });
 
-    test('mirrors point at the patched release assets with SHA-512 hashes', () {
+    test('mirrors point at the release assets with SHA-512 hashes', () {
       for (final entry in catalog.versions.values) {
-        expect(entry.mirror, contains('patched-jre'));
+        expect(entry.mirror, startsWith('https://github.com/Unbinding-bot/pocket-server/releases/download/jre-mirror/'));
         expect(entry.sha512, hasLength(128));
       }
     });
