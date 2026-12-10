@@ -12,6 +12,16 @@ class FixtureServer {
   int requestsSingleResponseStatus = 0;
   bool ignoreRange = false;
 
+  /// When set, Range-carrying requests are refused with `416` plus
+  /// `Content-Range: bytes */<value>` — how GitHub release assets answer a
+  /// resume request whose offset starts at EOF. Range-less requests still get
+  /// the normal 200 body, so a client that discards its partial can recover.
+  int? range416Total;
+
+  /// When set, every request (Range or not) gets a 416 — a pathological
+  /// mirror used to prove the client fails loudly instead of looping.
+  bool four16Everything = false;
+
   Future<void> start() async {
     _server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
   }
@@ -21,8 +31,22 @@ class FixtureServer {
   String serve(String path, List<int> body) {
     _server!.listen((req) async {
       requests.add(req);
-      if (ignoreRange) req.response.statusCode = 200;
       final range = req.headers.value('Range');
+      if (four16Everything) {
+        req.response.statusCode = 416;
+        req.response.headers.set('Content-Range', 'bytes */${body.length}');
+        requestsSingleResponseStatus = 416;
+        await req.response.close();
+        return;
+      }
+      if (range != null && range416Total != null) {
+        req.response.statusCode = 416;
+        req.response.headers.set('Content-Range', 'bytes */$range416Total');
+        requestsSingleResponseStatus = 416;
+        await req.response.close();
+        return;
+      }
+      if (ignoreRange) req.response.statusCode = 200;
       var status = 200;
       var payload = body;
       if (range != null && !ignoreRange) {
@@ -39,7 +63,6 @@ class FixtureServer {
     }, cancelOnError: true);
     return 'http://127.0.0.1:$port/$path';
   }
-
   /// Serve [fraction] of the body, then abort the connection mid-stream.
   ///
   /// The body is delivered through a stream that errors after [fraction] of

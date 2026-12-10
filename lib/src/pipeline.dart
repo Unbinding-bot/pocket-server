@@ -75,7 +75,8 @@ Future<String> acquireComponent({
     // 3. Streamed extraction on a background isolate, mode bits applied as
     //    written. Extraction failures clean the whole partial target (ADR-0005).
     try {
-      await _extractTarGz(tempPath, targetDir, onProgress);
+      await _extractTarGz(tempPath, targetDir);
+      onProgress?.call(1.0);
     } catch (_) {
       await cleanupPartial(targetDir);
       rethrow;
@@ -256,6 +257,24 @@ Future<void> _downloadWithResume(
     response = await send().timeout(connectTimeout);
   }
 
+  if (response.statusCode == 416) {
+    // Range Not Satisfiable: the partial already ends at the file's end (the
+    // previous run stored every byte but died before verification — GitHub
+    // release assets answer exactly this way). When the mirror's Content-Range
+    // confirms the partial holds the complete body, the transfer is done;
+    // verification decides whether to keep or delete it. Anything else is a
+    // mirror we cannot resume from — fail loudly rather than loop.
+    final contentRange = response.headers['content-range'] ?? '';
+    final total = RegExp(r'bytes \*/(\d+)').firstMatch(contentRange)?.group(1);
+    if (total != null && int.parse(total) == existing) {
+      return;
+    }
+    await response.stream.drain<void>().catchError((_) {});
+    throw HttpException(
+        'Failed to resume $url: HTTP 416 with Content-Range '
+        '"$contentRange" does not confirm the $existing-byte partial');
+  }
+
   if (response.statusCode != 200 && response.statusCode != 206) {
     throw HttpException('Failed to download $url: HTTP ${response.statusCode}');
   }
@@ -309,7 +328,7 @@ Future<String> _sha1OfFile(String path) {
 /// entry-by-entry through the package's shared 1 MB file-backed window. The
 /// tar entry's mode bits are applied as each file is written — the executable
 /// bit on `bin/java` comes from the archive, never a chmod heuristic.
-Future<void> _extractTarGz(String gzPath, String targetDir, void Function(double)? onProgress) {
+Future<void> _extractTarGz(String gzPath, String targetDir) {
   return Isolate.run(() async {
     final tarPath = '$gzPath.tar.staging';
 
@@ -328,8 +347,6 @@ Future<void> _extractTarGz(String gzPath, String targetDir, void Function(double
       final tarInput = InputFileStream(tarPath);
       try {
         final archive = TarDecoder().decodeBuffer(tarInput);
-        final total = archive.length;
-        var done = 0;
         for (final entry in archive) {
           final outPath = '$targetDir/${entry.name}';
 
@@ -355,9 +372,6 @@ Future<void> _extractTarGz(String gzPath, String targetDir, void Function(double
               _chmodSync(outPath, perms);
             }
           }
-
-          done++;
-          if (total > 0) onProgress?.call(0.7 + 0.3 * done / total);
         }
       } finally {
         await tarInput.close();

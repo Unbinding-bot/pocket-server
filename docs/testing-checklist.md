@@ -97,6 +97,39 @@ adb install -r build/app/outputs/flutter-apk/app-debug.apk
 
 ---
 
+## Device-Verified Findings (Tier 2 in progress)
+
+Lessons from driving this checklist on `emulator-5554` (2026-12-10), each verified on the device:
+
+- **targetSdk 28 is load-bearing** (ADR-0001): `flutter build apk --release` dies at `lintVitalRelease`
+  (`ExpiredTargetSdkVersion`). Device testing uses `--debug` builds.
+- **Bionic `bin/java` has no `DT_RUNPATH`**, and the Android linker ignores `LD_LIBRARY_PATH` pointing
+  into app data for the execve'd binary. The launcher links only after `patchelf --set-rpath
+  '$ORIGIN/../lib/aarch64/jli:$ORIGIN/../lib/arm/jli:$ORIGIN/../lib/jli:$ORIGIN/../lib/aarch64/server:$ORIGIN/../lib/server:$ORIGIN/../lib'`
+  — baked into the mirrored JRE tarballs. `LD_LIBRARY_PATH` set by the supervisor stays as
+  belt-and-braces for `dlopen`ed libraries.
+- **Never fabricate the `.installed` marker**: it makes `acquireComponent` skip extraction and the app
+  fails with `java launcher not found` — the marker means "verified complete", not "directory exists".
+- **UI automation ground truth is uiautomator XML**, not screenshots (stale frames) and not display-space
+  coordinates (947×2000 display vs 1080×2280 device pixels). Verified tap targets (device px):
+  dropdown (540,446); open-dropdown rows MC 1.16.5 (540,448), MC 1.17.0 (540,578), MC 1.20.5 (540,710);
+  `Create & start` (398,622); `Stop` (905,622). Use clean `input tap`s with sleeps; a zero-distance
+  swipe does not register as a tap. Cold start needs ~8–10 s before taps register. Selection does not
+  persist across process restarts.
+- **A complete-but-unverified partial download resumes as HTTP 416**: if a previous run stored every
+  byte but died before verification, the next resume sends `Range: bytes=<size>-` and GitHub release
+  assets answer `416` with `Content-Range: bytes */<size>`. The pipeline treats a 416 that confirms the
+  partial's size as "transfer already complete" and proceeds to the checksum gate (covered by tests);
+  any other 416 fails loudly.
+- **Extraction on the 1G emulator is slow** (JDK 21 gunzip: tens of minutes) and there is currently no
+  progress reporting between "download 70%" and extraction completion — the UI sits at 70% during
+  extraction by design (the extraction isolate cannot receive the UI's progress closure; see
+  `pipeline.dart`). Do not force-stop mid-extraction: the staging file is orphaned and UI state resets.
+- **JVM heap default is 512M**: the 1G emulator cannot give the JVM `-Xmx1024M` (crash during
+  `JNI_CreateJavaVM`, see `hs_err_pid*.log` in the instance dir).
+
+---
+
 ## Evidence Recording
 
 After completing Tier 2 validation, record in this file:

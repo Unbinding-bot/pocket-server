@@ -5,6 +5,8 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pocket_server/src/pipeline.dart';
 
+import 'fixtures/fixture_server.dart';
+
 /// Seam-2 tests (spec Testing Decisions): catalog entry + fixture archive →
 /// installed, marker-registered runtime. All HTTP runs against a loopback
 /// fixture server — no external network, no real GitHub.
@@ -12,13 +14,13 @@ void main() {
   late Directory tempDir;
   late String targetDir;
   late String installMarker;
-  late _FixtureServer server;
+  late FixtureServer server;
 
   setUp(() async {
     tempDir = Directory.systemTemp.createTempSync('pipeline_test');
     targetDir = '${tempDir.path}/runtime';
     installMarker = '$targetDir/.installed';
-    server = _FixtureServer();
+    server = FixtureServer();
     await server.start();
   });
 
@@ -103,6 +105,60 @@ void main() {
 
       expect(result, equals(targetDir));
       expect(await File(installMarker).exists(), isTrue);
+    });
+
+    test('completes without another request when the partial already holds '
+        'the whole body (mirror answers 416 at EOF)', () async {
+      final gz = _fixtureTarGz(entries: [
+        _FixtureEntry('bin/java', 'JVM-PLACEHOLDER', mode: 493),
+      ]);
+      // GitHub release assets answer `Range: bytes=<size>-` with 416 and
+      // `Content-Range: bytes */<size>` — the partial IS the whole file.
+      server.range416Total = gz.body.length;
+      final url = server.serve('runtime.tar.gz', gz.body);
+
+      await Directory(targetDir).create(recursive: true);
+      await File('$targetDir/download.tmp').writeAsBytes(gz.body);
+
+      final result = await acquireComponent(
+        url: url,
+        sha512Hash: gz.sha512,
+        targetDir: targetDir,
+        installMarker: installMarker,
+      );
+
+      expect(result, equals(targetDir));
+      // Exactly one request: the refused resume. No re-download.
+      expect(server.requests, hasLength(1));
+      expect(server.requests.single.headers.value('Range'), isNotNull);
+      expect(server.requestsSingleResponseStatus, equals(416));
+      // The download verified, extracted, and installed.
+      expect(await File(installMarker).exists(), isTrue);
+      expect(await File('$targetDir/bin/java').readAsString(), equals('JVM-PLACEHOLDER'));
+      expect(await File('$targetDir/download.tmp').exists(), isFalse);
+    });
+
+    test('fails loudly on a 416 that does not confirm the partial', () async {
+      final gz = _fixtureTarGz(entries: [
+        _FixtureEntry('bin/java', 'JVM-PLACEHOLDER', mode: 493),
+      ]);
+      server.four16Everything = true;
+      final url = server.serve('runtime.tar.gz', gz.body);
+
+      await Directory(targetDir).create(recursive: true);
+      await File('$targetDir/download.tmp').writeAsBytes(gz.body.sublist(0, 10));
+
+      await expectLater(
+        acquireComponent(
+          url: url,
+          sha512Hash: gz.sha512,
+          targetDir: targetDir,
+          installMarker: installMarker,
+        ),
+        throwsA(isA<HttpException>()),
+      );
+      // The partial is untouched — still resumable against a sane mirror.
+      expect(await File('$targetDir/download.tmp').exists(), isTrue);
     });
 
     test('keeps the partial .tmp when the connection dies mid-download', () async {
@@ -240,9 +296,13 @@ void main() {
     });
 
     test('extraction runs off the main isolate (test isolate stays responsive)', () async {
-      // 40 MB of pseudo-random incompressible-ish content: extraction takes
-      // long enough that a main-isolate decode would starve this timer.
-      final payload = List.generate(4096, (i) => (i * 7919) % 256);
+      // ~32 MB of pseudo-random content: extraction takes long enough that a
+      // main-isolate decode would starve this timer. (A 4 KB payload finishes
+      // inside the first timer window and the test can never fail.)
+      final pattern = List.generate(4096, (i) => (i * 7919) % 256);
+      final payload = <int>[
+        for (var i = 0; i < 8192; i++) ...pattern,
+      ];
       final gz = _fixtureTarGz(entries: [
         _FixtureEntry('big/blob', payload, mode: 420),
       ]);
@@ -456,77 +516,3 @@ _FixtureArchive _fixtureTarGz({required List<_FixtureEntry> entries}) {
   return _FixtureArchive(gz);
 }
 
-/// Minimal loopback HTTP server double for the project mirror.
-class _FixtureServer {
-  HttpServer? _server;
-  final List<HttpRequest> requests = [];
-  int requestsSingleResponseStatus = 0;
-  bool ignoreRange = false;
-
-  Future<void> start() async {
-    _server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-  }
-
-  int get port => _server!.port;
-
-  String serve(String path, List<int> body) {
-    _server!.listen((req) async {
-      requests.add(req);
-      if (ignoreRange) req.response.statusCode = 200;
-      final range = req.headers.value('Range');
-      var status = 200;
-      var payload = body;
-      if (range != null && !ignoreRange) {
-        final m = RegExp(r'bytes=(\d+)-').firstMatch(range)!;
-        final start = int.parse(m.group(1)!);
-        payload = body.sublist(start);
-        status = 206;
-      }
-      req.response.statusCode = status;
-      requestsSingleResponseStatus = status;
-      req.response.headers.contentType = ContentType.binary;
-      await req.response.addStream(Stream.value(payload));
-      await req.response.close();
-    }, cancelOnError: true);
-    return 'http://127.0.0.1:$port/$path';
-  }
-
-  /// Serve [fraction] of the body, then abort the connection mid-stream.
-  ///
-  /// The body is delivered through a stream that errors after [fraction] of
-  /// the bytes: dart:io aborts the connection mid-body (chunked framing is
-  /// cut off), which is exactly what a flaky mobile mirror produces. The
-  /// client sees a partial body followed by a connection error.
-  ///
-  /// This implementation emits chunks and then errors to simulate
-  /// a network drop.
-  String serveTruncated(String path, List<int> body, {required double fraction}) {
-    _server!.listen((req) async {
-      requests.add(req);
-      final cut = (body.length * fraction).toInt();
-      final partial = body.sublist(0, cut);
-      req.response.headers.contentType = ContentType.binary;
-      // Use chunked encoding (no content-length) so we can send partial data
-      // then disconnect.
-      req.response.statusCode = 200;
-      // Emit the data in chunks then error.
-      final controller = StreamController<List<int>>();
-      req.response.addStream(controller.stream).catchError((_) {});
-      // Emit data in small chunks to allow reception.
-      const chunkSize = 128;
-      for (var i = 0; i < cut; i += chunkSize) {
-        final end = (i + chunkSize).clamp(0, cut);
-        controller.add(partial.sublist(i, end));
-      }
-      // Add a tiny delay to let data be received.
-      await Future<void>.delayed(const Duration(milliseconds: 1));
-      controller.addError(SocketException('connection dropped'));
-      await controller.close();
-    }, cancelOnError: true);
-    return 'http://127.0.0.1:$port/$path';
-  }
-
-  Future<void> close() async {
-    await _server?.close(force: true);
-  }
-}

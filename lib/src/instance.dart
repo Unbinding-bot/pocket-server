@@ -85,15 +85,29 @@ class ServerInstance {
   /// launcher itself lives in, which is where the JDK ships its .so files.
   /// The loader ignores entries that don't exist, so all generations' layouts
   /// are listed (`lib/server` on JDK 9+, `lib/aarch64/server` on JDK 8).
+  /// JDK 8's launcher needs `libjli.so`, shipped under `lib/aarch64/jli/` in
+  /// the multiarch JRE (device-verified Tier-2 finding); `lib/arm/jli` is the
+  /// 32-bit symmetric entry.
   static List<String> libraryDirsForJava(String javaBinaryPath) {
     final binDir = File(javaBinaryPath).parent.path; // .../jdkN/bin
     final home = binDir.substring(0, binDir.length - '/bin'.length); // .../jdkN
-    return ['$home/lib', '$home/lib/server', '$home/lib/aarch64/server', '$home/lib/arm/server'];
+    return [
+      '$home/lib',
+      '$home/lib/server',
+      '$home/lib/aarch64/server',
+      '$home/lib/arm/server',
+      '$home/lib/aarch64/jli',
+      '$home/lib/arm/jli',
+    ];
   }
 
   /// The child-process command line (ADR-0002: the JVM is execve'd, never
   /// dlopen'd — this argv IS the process). `nogui` (no dashes) is the flag
   /// every vanilla generation accepts to keep the AWT console from starting.
-  List<String> jvmArguments({required String javaBinary, int maxHeapMb = 1024}) =>
+  ///
+  /// 512M default: leaves headroom on low-end devices (and the 1G emulator,
+  /// where the 1024M default crashed the JVM with an assembler "Field too
+  /// big for insn" internal error before reaching the ready line).
+  List<String> jvmArguments({required String javaBinary, int maxHeapMb = 512}) =>
       [javaBinary, '-Xmx${maxHeapMb}M', '-jar', 'server.jar', 'nogui'];
 }

@@ -2,18 +2,18 @@
   "minecraft_versions": {
     "1.16.5": {
       "jdk_major": 8,
-      "mirror": "https://github.com/Unbinding-bot/pocket-server/releases/download/jre-mirror/shiraishi-jre8.tar.gz",
-      "sha512": "076e3a49e5436d5b2a2da97089dd53bb804ff71598c9e2746c18ecdfc7ab4048cc98fb1ef169d6405ad1618c0f30d2d32cdc1f8c36f05a78d555b5902b10d7a7"
+      "mirror": "https://github.com/Unbinding-bot/pocket-server/releases/download/jre-mirror/patched-jre8.tar.gz",
+      "sha512": "18caa71dc916f361a30bb2f8a371138565503c4b84e223deceec9574dcb7470a9f3dc4dbd3d77a423643188884b255f6d2a8caa4e2f9de3a048a36fb59c56937"
     },
     "1.17": {
       "jdk_major": 17,
-      "mirror": "https://github.com/Unbinding-bot/pocket-server/releases/download/jre-mirror/shiraishi-jre17.tar.gz",
-      "sha512": "972eeed2e8ad9a2e29d5499bd413fe42921d31a4c2b08ab73fda49f66b310dab10ff887f95d490ca4b21dfe446d938e1fb4b8d06c429ebd8171de09ab163f802"
+      "mirror": "https://github.com/Unbinding-bot/pocket-server/releases/download/jre-mirror/patched-jre17.tar.gz",
+      "sha512": "312a10ee541c507039d807e76476d648f4165727b879c6b7e5a2698f40f098dd68c8ef9d10d9f0f0bbd3b2568dc3de4c20a23b4bc0e8ffb4e3a18e71924eceab"
     },
     "1.20.5": {
       "jdk_major": 21,
-      "mirror": "https://github.com/Unbinding-bot/pocket-server/releases/download/jre-mirror/shiraishi-jre21.tar.gz",
-      "sha512": "3b77050f7d6505daedbc1ab364a48ab6e48eee019e291c151ace702e4eda48b2e9b8db406bc363fb02e032e53d376c94355ca81ce245cf5dc7dbdd2940c7c679"
+      "mirror": "https://github.com/Unbinding-bot/pocket-server/releases/download/jre-mirror/patched-jre21.tar.gz",
+      "sha512": "fbcdcac847d4a368dcebb29c3fe169c419db8cbe22dc339a67b432776c8955aecab5935ff8d579c72b2a58aeb031ff13bc3fa33e7738a3ebe81cdaa0cd5deab4"
     }
   },
   "server_jars": {

@@ -166,10 +166,10 @@ void main() {
     test('jvmArguments execve the launcher with nogui and a heap cap', () {
       final instance = ServerInstance(
           rootDir: '/data/instances/1.20.5', minecraftVersion: '1.20.5', jdkMajor: 21);
-      final argv = instance.jvmArguments(javaBinary: '/data/routines/jdk21/bin/java', maxHeapMb: 1024);
+      final argv = instance.jvmArguments(javaBinary: '/data/routines/jdk21/bin/java');
 
       expect(argv.first, equals('/data/routines/jdk21/bin/java'));
-      expect(argv, contains('-Xmx1024M'));
+      expect(argv, contains('-Xmx512M'));
       expect(argv[argv.length - 1], equals('nogui'));
       expect(argv, contains('-jar'));
       expect(argv[argv.indexOf('-jar') + 1], equals('server.jar'));

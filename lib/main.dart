@@ -161,7 +161,7 @@ class _SkeletonScreenState extends State<SkeletonScreen> {
 
       setState(() => _status = 'starting JVM child process…');
       await supervisor.start(
-        command: instance.jvmArguments(javaBinary: javaBinary, maxHeapMb: 1024),
+        command: instance.jvmArguments(javaBinary: javaBinary),
         workingDir: instanceDir,
         libraryDirs: ServerInstance.libraryDirsForJava(javaBinary),
       );

@@ -25,7 +25,7 @@ class VersionData extends Equatable {
 }
 
 /// A parsed Minecraft version (major.minor.patch) for comparison.
-class MinecraftVersion implements Comparable<MinecraftVersion>, Equatable {
+class MinecraftVersion extends Equatable implements Comparable<MinecraftVersion> {
   const MinecraftVersion(this.major, this.minor, [this.patch = 0]);
 
   final int major;
