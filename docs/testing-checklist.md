@@ -127,6 +127,19 @@ Lessons from driving this checklist on `emulator-5554` (2026-12-10), each verifi
   `pipeline.dart`). Do not force-stop mid-extraction: the staging file is orphaned and UI state resets.
 - **JVM heap default is 512M**: the 1G emulator cannot give the JVM `-Xmx1024M` (crash during
   `JNI_CreateJavaVM`, see `hs_err_pid*.log` in the instance dir).
+- **Emulator arm64 translation breaks the modern-JDK assembler**: JDK 17/21 die inside
+  `JNI_CreateJavaVM` with `Internal Error (assembler_aarch64.hpp:245/248) guarantee(val < (1ULL << nbits))
+  failed: Field too big for insn` — *even for `java -version` with `-Xint`*, regardless of heap size,
+  compressed-oops/class-pointer flags, or code-cache size. JDK 8's VM (different assembler code) passes
+  VM init on the same emulator. On a real aarch64 device this emulator-translation limitation should
+  not apply; on this emulator, device-truth runs must use the MC 1.16.5 → JDK 8 entry.
+- **JDK 8 mirror must ship unpacked jars**: the multiarch build packs `rt.jar` etc. as `.pack` files
+  (unpack200 format); the VM dies with `NoClassDefFoundError: java/lang/Object` before class loading.
+  The mirror asset (`unpacked-jre8.tar.gz`) carries all seven jars already unpacked, with the
+  device-verified layout `jdk8/bin/java` (one nested level, like jre17/jre21).
+- **Pipeline failure cleanup is correct**: an extraction failure deletes the partial target dir
+  (`cleanupPartial`) while a *later* stage failure (e.g. transient DNS error on the server-jar
+  download) leaves the completed, marked runtime in place — re-running resumes at the failed stage.
 
 ---
 
