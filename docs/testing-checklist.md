@@ -11,6 +11,11 @@
 - [ ] Android SDK with `adb` accessible
 - [ ] A test Android device or emulator
 - [ ] APK signed for installation (sideload)
+- [ ] **SHA-512 checksums prepared** — Update `assets/catalog.json` with real SHA-512 hashes from GitHub Releases:
+  ```
+  # Get checksums from: gh release download <tag> --name <file> --clobber
+  # Then: sha512sum <file>
+  ```
 
 ### Step 1: Build and Sideload the APK
 ```bash
