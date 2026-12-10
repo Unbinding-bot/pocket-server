@@ -1,0 +1,116 @@
+# PocketServer v1 — Tier 2 Device Truth Validation Checklist
+
+**Purpose:** Early device validation before UI polish. Performed by the owner to verify the architecture's riskiest assumptions: a bionic JVM runs on-device through the acquisition pipeline.
+
+---
+
+## Tier 2 Validation Sequence
+
+### Prerequisites
+- [ ] GitHub CLI (`gh`) installed and authenticated
+- [ ] Android SDK with `adb` accessible
+- [ ] A test Android device or emulator
+- [ ] APK signed for installation (sideload)
+
+### Step 1: Build and Sideload the APK
+```bash
+# Build debug APK
+flutter build apk --debug
+
+# Install on device (sideload)
+adb install -r build/app/outputs/flutter-apk/app-debug.apk
+```
+
+### Step 2: JDK Runtime Download via UI
+1. Launch PocketServer on the device
+2. Select a Minecraft version (e.g., 1.20.5 → JDK 21)
+3. Tap "Acquire runtime"
+4. Verify:
+   - [ ] Progress indicator shows active
+   - [ ] Download completes (~100-200 MB depending on version)
+   - [ ] SHA-512 verification passes
+   - [ ] Extraction completes with progress
+   - [ ] Install marker appears (check via `adb shell run-as com.pocketserver ls -la /data/data/com.pocketserver/files/routines/jdk21/.installed`)
+
+### Step 3: Vanilla Server Creation
+1. [ ] Navigate to instance creation (TBD: wizard screen)
+2. [ ] Accept EULA (writes `eula.txt` with `eula=true`)
+3. [ ] Verify instance directory structure:
+   ```
+   ~/Android/data/com.pocketserver/files/instances/<instance-id>/
+   ├── eula.txt
+   ├── server.jar
+   ├── world/
+   │   └── ...
+   └── ...
+   ```
+
+### Step 4: Server Start
+1. [ ] Tap "Start" on the instance
+2. [ ] Server logs stream to console
+3. [ ] Console displays the ready line (e.g., `Done (X.XXs)! For help, type "help"`)
+
+### Step 5: Console Interaction
+1. [ ] Type `stop` in the console input
+2. [ ] Verify clean shutdown: world saves, "Saving the world" message appears
+3. [ ] Instance state transitions to "stopped"
+
+---
+
+## Edge Cases (Tier 3)
+
+### Network Interruption
+1. Pause network mid-download (airplane mode)
+2. Resume network
+3. Verify:
+   - [ ] Download resumes from where it left off (Range header)
+   - [ ] No duplicate download starts from zero
+   - [ ] Partial `.tmp` file is properly handled
+
+### App Kill Mid-Extraction
+1. Force-stop app while extraction is in progress
+2. Restart app
+3. Verify:
+   - [ ] Partial target directory is cleaned
+   - [ ] Re-run starts fresh download (not resume from corrupt state)
+   - [ ] No leftover temp files
+
+### Restart After Interrupted Install
+1. After a failed extraction, restart the device
+2. Launch app
+3. Verify:
+   - [ ] Instance state recovers correctly
+   - [ ] No partial installs remain
+
+### Stop Command During Startup
+1. Start server
+2. Enter `stop` during the startup sequence
+3. Verify:
+   - [ ] Server shuts down cleanly
+   - [ ] No zombie JVM processes
+   - [ ] Instance state is "stopped"
+
+---
+
+## Evidence Recording
+
+After completing Tier 2 validation, record in this file:
+
+```
+## Validation Run: YYYY-MM-DD
+
+### Environment
+- Device: <model/emulator name>
+- Android version: <version>
+- App version: <version+build>
+
+### Results
+- JDK 21 download: [PASS/FAIL]
+- JDK 17 download: [PASS/FAIL] (if tested)
+- Vanilla server creation: [PASS/FAIL]
+- Server start to ready: [PASS/FAIL]
+- Console input (stop): [PASS/FAIL]
+
+### Screenshots/Evidence
+<Add screenshots or log excerpts as evidence>
+```

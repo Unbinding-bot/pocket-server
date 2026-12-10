@@ -24,6 +24,7 @@ dependencies:
 
   # --- NETWORK ---
   http: ^1.2.2                 # Acquisition pipeline downloads (ADR-0004)
+  ffi: ^2.1.0                  # chmod() FFI binding for tar mode bits (ADR-0005)
 
   # --- UI ---
   google_fonts: ^6.2.1         # Terminal/console aesthetic fonts (ADR-0008 kept)

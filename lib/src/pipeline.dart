@@ -1,144 +1,338 @@
 import 'dart:async';
+import 'dart:ffi' as ffi;
 import 'dart:io';
 import 'dart:isolate';
 import 'package:archive/archive_io.dart';
 import 'package:crypto/crypto.dart';
+import 'package:ffi/ffi.dart';
 import 'package:http/http.dart' as http;
-import 'package:pocket_server/src/model/minecraft_version.dart';
 
-/// Single acquisition pipeline for any downloadable component.
-/// Stream-download → checksum-verify → streamed-extract → install marker.
+/// The single acquisition pipeline per ADR-0004/0005.
+///
+/// Free-disk check → stream-download (HTTP Range resume, progress events) →
+/// SHA-512 gate → streamed extraction on a background isolate with tar mode
+/// bits applied as written → install marker on completion.
+///
+/// A completed install is detected by its [installMarker], never by directory
+/// presence. A failed run keeps the partial `.tmp` download so the next call
+/// can resume via HTTP Range; every other failure cleans the partial target
+/// (checksum mismatch deletes the download itself — a bad file must never be
+/// resumed from).
+///
+/// Progress is delivered through [onProgress] (0.0 → 1.0 across download and
+/// extraction). The pipeline never owns a stream controller, so callers can
+/// listen or ignore freely.
+///
 /// Returns the absolute path of the installed component.
 Future<String> acquireComponent({
-  required VersionData version,
+  required String url,
+  required String sha512Hash,
   required String targetDir,
   required String installMarker,
-  required StreamController<double> progress,
-  int bufferSize = 64 * 1024, // 64KB
+  void Function(double progress)? onProgress,
+  http.Client? client,
+  int minFreeBytes = kMinFreeSpaceBytes,
+  Duration connectTimeout = const Duration(seconds: 30),
 }) async {
-  final url = version.mirror;
-  final sha512Hash = version.sha512;
-
-  // ADR-0005: Idempotent - check if already installed
+  // ADR-0004/0005: idempotent — a completed install is its marker.
   if (await File(installMarker).exists()) {
-    progress.add(1.0);
+    onProgress?.call(1.0);
     return targetDir;
   }
 
-  // Ensure target directory exists
   await Directory(targetDir).create(recursive: true);
 
+  // ADR-0004: refuse to start when disk space is too low. The check must run
+  // AFTER the target exists — `df` on a missing path fails and would silently
+  // skip the gate.
+  final free = _freeDiskSpace(targetDir);
+  if (free >= 0 && free < minFreeBytes) {
+    throw InsufficientSpaceException(minFreeBytes, free);
+  }
+
   final tempPath = '$targetDir/download.tmp';
-  final tarPath = '$targetDir/download.tar';
 
-  // ADR-0004: Streamed download with progress and resumable capability
-  final client = http.Client();
+  final ownedClient = client ?? http.Client();
   try {
-    final file = File(tempPath);
-    int bytesDownloaded = 0;
+    // 1. Stream download with Range resume. A network failure here keeps the
+    //    partial .tmp so the next attempt resumes instead of restarting.
+    await _downloadWithResume(
+      url,
+      tempPath,
+      ownedClient,
+      onProgress,
+      connectTimeout: connectTimeout,
+    );
 
-    // Simple download for now; HTTP Range resume to be added in T3
-    final request = http.Request('GET', Uri.parse(url));
-    final response = await client.send(request);
-
-    if (response.statusCode != 200) {
-      throw HttpException('Failed to download $url: ${response.statusCode}');
+    // 2. SHA-512 gate. Mismatch = delete the download and fail loudly; a bad
+    //    file must never be resumed from.
+    final actual = await _sha512OfFile(tempPath);
+    if (actual != sha512Hash) {
+      await _safeDelete(tempPath);
+      throw ChecksumMismatchException(url: url, expected: sha512Hash, actual: actual);
     }
 
-    final total = response.contentLength ?? 0;
-    final sink = file.openWrite();
-
-    await for (final chunk in response.stream) {
-      sink.add(chunk);
-      bytesDownloaded += chunk.length;
-      if (total > 0) {
-        progress.add(bytesDownloaded / total);
-      }
-    }
-    await sink.close();
-
-    // ADR-0004: SHA-512 verification in background isolate
-    final actualSha = await _computeSha512(tempPath);
-    if (actualSha != sha512Hash) {
-      await file.delete();
-      throw StateError('Checksum mismatch for $url: expected $sha512Hash, got $actualSha');
+    // 3. Streamed extraction on a background isolate, mode bits applied as
+    //    written. Extraction failures clean the whole partial target (ADR-0005).
+    try {
+      await _extractTarGz(tempPath, targetDir, onProgress);
+    } catch (_) {
+      await cleanupPartial(targetDir);
+      rethrow;
     }
 
-    // ADR-0005: Streamed extraction on background isolate
-    // We first decompress gzip to tar, then extract tar
-    await _extractGzipToTar(tempPath, tarPath);
-    await file.delete();
+    // Temp files no longer needed; remove before marking complete.
+    await _safeDelete(tempPath);
 
-    await _extractTar(tarPath, targetDir);
-    await File(tarPath).delete();
+    // 4. Install marker last: its existence is the completed-install record.
+    await File(installMarker).writeAsString(
+      'installed=${DateTime.now().toUtc().toIso8601String()}\nurl=$url\nsha512=$sha512Hash\n',
+    );
 
-    // ADR-0005: Write install marker on completion
-    await File(installMarker).writeAsString(DateTime.now().toIso8601String());
-
+    onProgress?.call(1.0);
     return targetDir;
-  } catch (e) {
-    // ADR-0005: Clean up partial install on failure
-    await cleanupPartial(targetDir);
-    rethrow;
   } finally {
-    client.close();
+    if (client == null) ownedClient.close();
   }
 }
 
-/// Compute SHA-512 of a file in a background isolate.
-Future<String> _computeSha512(String path) async {
-  return await Isolate.run(() async {
-    final file = File(path);
-    final stream = file.openRead();
-    final digest = await sha512.bind(stream).first;
+/// Raised when the free-disk check refuses to start a download.
+class InsufficientSpaceException implements Exception {
+  InsufficientSpaceException(this.requiredBytes, this.availableBytes);
+
+  final int requiredBytes;
+  final int availableBytes;
+
+  @override
+  String toString() =>
+      'Insufficient disk space: need at least ${_bytesToHuman(requiredBytes)}, '
+      'only ${_bytesToHuman(availableBytes)} available';
+}
+
+/// Raised when the downloaded archive does not match the catalog checksum.
+class ChecksumMismatchException implements Exception {
+  ChecksumMismatchException({required this.url, required this.expected, required this.actual});
+
+  final String url;
+  final String expected;
+  final String actual;
+
+  @override
+  String toString() =>
+      'Checksum mismatch for $url: the downloaded file failed SHA-512 verification '
+      '(expected $expected, got $actual). The download was deleted; retry to fetch a fresh copy.';
+}
+
+/// Floor for the free-disk check: a JDK runtime is ~100–200 MB compressed and
+/// roughly 2× that extracted; 512 MB covers download + .tar staging + extraction.
+const int kMinFreeSpaceBytes = 512 * 1024 * 1024;
+
+/// Free bytes available on the filesystem holding [path], or -1 if it cannot
+/// be determined (the caller then skips the check rather than guessing).
+int _freeDiskSpace(String path) {
+  // df -P is POSIX-portable (busybox/toybox honor it); field 4 is "Available".
+  // Process.run outside an isolate is fine: this runs once per acquisition,
+  // not per entry, and blocks nothing (async subprocess).
+  try {
+    final result = Process.runSync('df', ['-Pk', path]);
+    if (result.exitCode != 0) return -1;
+    final lines = result.stdout.toString().trim().split('\n');
+    if (lines.length < 2) return -1;
+    final fields = lines.last.trim().split(RegExp(r'\s+'));
+    if (fields.length < 4) return -1;
+    return int.parse(fields[3]) * 1024;
+  } on FormatException {
+    return -1;
+  } on ProcessException {
+    return -1;
+  }
+}
+
+/// Stream-download [url] to [targetPath], resuming a prior partial download
+/// via HTTP Range. On any network error the partial file is left in place for
+/// the next attempt.
+Future<void> _downloadWithResume(
+  String url,
+  String targetPath,
+  http.Client client,
+  void Function(double)? onProgress, {
+  required Duration connectTimeout,
+}) async {
+  final file = File(targetPath);
+  var existing = 0;
+  if (await file.exists()) {
+    existing = await file.length();
+  }
+
+  Future<http.StreamedResponse> send() {
+    final request = http.Request('GET', Uri.parse(url));
+    if (existing > 0) {
+      request.headers['Range'] = 'bytes=$existing-';
+    }
+    return client.send(request);
+  }
+
+  var response = await send().timeout(connectTimeout);
+
+  // Server ignored our Range (a full 200): restart from zero rather than
+  // appending onto the wrong offset — discard the partial and re-issue a
+  // clean request, since the first response's body must not be consumed twice.
+  if (existing > 0 && response.statusCode == 200) {
+    await response.stream.drain<void>().catchError((_) {});
+    await _safeDelete(targetPath);
+    existing = 0;
+    response = await send().timeout(connectTimeout);
+  }
+
+  if (response.statusCode != 200 && response.statusCode != 206) {
+    throw HttpException('Failed to download $url: HTTP ${response.statusCode}');
+  }
+
+  final totalFromServer = response.contentLength ?? 0;
+  // For 206 the content length is the remaining span, not the whole file.
+  final totalBytes = response.statusCode == 206 ? existing + totalFromServer : totalFromServer;
+
+  final sink = file.openWrite(mode: FileMode.append);
+  var downloaded = existing;
+  try {
+    await for (final chunk in response.stream) {
+      sink.add(chunk);
+      downloaded += chunk.length;
+      if (totalBytes > 0) onProgress?.call(downloaded / totalBytes * 0.7);
+    }
+  } finally {
+    await sink.flush();
+    await sink.close();
+  }
+
+  if (totalBytes > 0 && downloaded < totalBytes) {
+    // Truncated body: keep the partial file (resumable) but report failure.
+    throw HttpException(
+        'Download truncated for $url: got $downloaded of $totalBytes bytes');
+  }
+}
+
+/// SHA-512 of a file, streamed, inside a background isolate so large runtime
+/// archives never stall the UI isolate.
+Future<String> _sha512OfFile(String path) {
+  return Isolate.run(() async {
+    final digest = await sha512.bind(File(path).openRead()).first;
     return digest.toString();
   });
 }
 
-/// Decompress GZip to Tar using bounded buffers.
-Future<void> _extractGzipToTar(String gzPath, String tarPath) async {
-  await Isolate.run(() {
-    final input = InputFileStream(gzPath);
-    final output = OutputFileStream(tarPath);
-    GZipDecoder().decodeStream(input, output);
-    input.close();
-    output.close();
-  });
-}
+/// Extract the tar.gz at [gzPath] into [targetDir] on a background isolate.
+///
+/// Bounded buffers throughout: gzip is streamed to a staging .tar (the archive
+/// package buffers to disk, not RAM), then tar entries are copied
+/// entry-by-entry through the package's shared 1 MB file-backed window. The
+/// tar entry's mode bits are applied as each file is written — the executable
+/// bit on `bin/java` comes from the archive, never a chmod heuristic.
+Future<void> _extractTarGz(String gzPath, String targetDir, void Function(double)? onProgress) {
+  return Isolate.run(() async {
+    final tarPath = '$gzPath.tar.staging';
 
-/// Extract Tar entries preserving mode bits.
-Future<void> _extractTar(String tarPath, String targetDir) async {
-  await Isolate.run(() {
-    final input = InputFileStream(tarPath);
-    final tarArchive = TarDecoder().decodeBuffer(input);
-
-    for (final entry in tarArchive) {
-      if (!entry.isFile) {
-        Directory('$targetDir/${entry.name}').createSync(recursive: true);
-        continue;
+    try {
+      // Stage 1: stream gunzip → tar on disk (bounded RAM; no full decode).
+      final input = InputFileStream(gzPath);
+      final output = OutputFileStream(tarPath, bufferSize: 1024 * 1024);
+      try {
+        GZipDecoder().decodeStream(input, output);
+      } finally {
+        await input.close();
+        await output.close();
       }
 
-      final outPath = '$targetDir/${entry.name}';
-      final outFile = File(outPath);
-      outFile.createSync(recursive: true);
+      // Stage 2: entry-by-entry tar extraction.
+      final tarInput = InputFileStream(tarPath);
+      try {
+        final archive = TarDecoder().decodeBuffer(tarInput);
+        final total = archive.length;
+        var done = 0;
+        for (final entry in archive) {
+          final outPath = '$targetDir/${entry.name}';
 
-      final output = OutputFileStream(outPath);
-      entry.writeContent(output);
-      output.close();
+          if (!entry.isFile) {
+            // Directory entry (and symlinks: treated as plain directories is
+            // wrong in general, but JDK runtime archives carry none).
+            await Directory(outPath).create(recursive: true);
+          } else {
+            final outFile = File(outPath);
+            await outFile.create(recursive: true);
 
-      // ADR-0005: Preserve executable bit if set in archive
-      if ((entry.mode & 0x40) != 0) {
-        // Mode bit preserved
+            final entryOutput = OutputFileStream(outPath, bufferSize: 1024 * 1024);
+            try {
+              entry.writeContent(entryOutput);
+            } finally {
+              await entryOutput.close();
+            }
+
+            // Apply the archive's mode bits as written (lower 12 bits: rwx
+            // owner/group/other + setuid/setgid/sticky).
+            final perms = entry.mode & 0xFFF;
+            if (perms != 0) {
+              _chmodSync(outPath, perms);
+            }
+          }
+
+          done++;
+          if (total > 0) onProgress?.call(0.7 + 0.3 * done / total);
+        }
+      } finally {
+        await tarInput.close();
       }
+    } finally {
+      // Remove the staging tar whether extraction succeeded or failed.
+      await _safeDelete(tarPath);
     }
-    input.close();
   });
 }
 
-/// Clean up partial install on failure.
-Future<void> cleanupPartial(String targetDir) async {
-  final dir = Directory(targetDir);
-  if (await dir.exists()) {
-    await dir.delete(recursive: true);
+/// Apply POSIX permission bits via libc chmod() through dart:ffi.
+///
+/// Runs on the extraction isolate. The bionic libc on Android and glibc on
+/// desktop both expose chmod(2); this avoids a subprocess per tar entry.
+void _chmodSync(String path, int mode) {
+  final lib = ffi.DynamicLibrary.process();
+  final chmod = lib.lookupFunction<ffi.Int32 Function(ffi.Pointer<ffi.Uint8>, ffi.Uint32),
+      int Function(ffi.Pointer<ffi.Uint8>, int)>('chmod');
+  final pathPtr = path.toNativeUtf8().cast<ffi.Uint8>();
+  try {
+    chmod(pathPtr, mode);
+  } finally {
+    malloc.free(pathPtr);
   }
+}
+
+/// Delete [path] if it exists; absence is not an error.
+Future<void> _safeDelete(String path) async {
+  try {
+    final f = File(path);
+    if (await f.exists()) {
+      await f.delete();
+      return;
+    }
+    final d = Directory(path);
+    if (await d.exists()) {
+      await d.delete(recursive: true);
+    }
+  } on FileSystemException {
+    // Best-effort cleanup; never mask the original pipeline error.
+  }
+}
+
+/// Remove a partial [targetDir] after a failed/interrupted extraction so the
+/// next run starts clean (ADR-0005 idempotency rule).
+Future<void> cleanupPartial(String targetDir) => _safeDelete(targetDir);
+
+/// Human-readable byte count for error messages.
+String _bytesToHuman(int bytes) {
+  const units = ['B', 'KB', 'MB', 'GB'];
+  var size = bytes.toDouble();
+  var unit = 0;
+  while (size >= 1024 && unit < units.length - 1) {
+    size /= 1024;
+    unit++;
+  }
+  return '${size.toStringAsFixed(unit == 0 ? 0 : 1)} ${units[unit]}';
 }

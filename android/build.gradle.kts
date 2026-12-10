@@ -22,13 +22,27 @@ subprojects {
 // library subproject to the app module's compileSdk floor. This is a
 // build-time API surface only: runtime behavior (and ADR-0001's targetSdk 28
 // pin, which lives in the app module) is unaffected.
-// plugins.withId fires when the plugin is applied — before that subproject is
-// evaluated — so this works even though :app is evaluated first below.
+// afterEvaluate is required: plugins.withId fires at plugin application, which
+// is BEFORE the plugin's own android { compileSdk = 34 } block executes and
+// would overwrite the raise back down. afterEvaluate runs after that block, so
+// our floor wins. Exception: the evaluationDependsOn(":app") above forces :app
+// to be evaluated eagerly during root configuration, and Gradle forbids
+// afterEvaluate on an already-evaluated project — for those (only :app, which
+// already sets compileSdk 36 itself) apply the floor directly or skip.
 subprojects {
-    plugins.withId("com.android.library") {
-        val lib = extensions.getByType(com.android.build.gradle.LibraryExtension::class.java)
-        if ((lib.compileSdk ?: 0) < 36) {
+    if (state.executed) {
+        val lib = extensions.findByType(com.android.build.gradle.LibraryExtension::class.java)
+        if (lib != null && (lib.compileSdk ?: 0) < 36) {
             lib.compileSdk = 36
+        }
+    } else {
+        afterEvaluate {
+            if (plugins.hasPlugin("com.android.library")) {
+                val lib = extensions.getByType(com.android.build.gradle.LibraryExtension::class.java)
+                if ((lib.compileSdk ?: 0) < 36) {
+                    lib.compileSdk = 36
+                }
+            }
         }
     }
 }
