@@ -93,7 +93,10 @@ class SupervisorChannelClient {
   /// Stream of console lines pushed from the service for [instanceKey].
   Stream<String> consoleLines(String instanceKey) {
     return events
-        .where((event) => event is ConsoleLineEvent && event.instanceKey == instanceKey)
+        .where(
+          (event) =>
+              event is ConsoleLineEvent && event.instanceKey == instanceKey,
+        )
         .cast<ConsoleLineEvent>()
         .map((event) => event.line);
   }
@@ -101,7 +104,10 @@ class SupervisorChannelClient {
   /// Stream of state changes pushed from the service for [instanceKey].
   Stream<ServerState> stateChanges(String instanceKey) {
     return events
-        .where((event) => event is StateChangedEvent && event.instanceKey == instanceKey)
+        .where(
+          (event) =>
+              event is StateChangedEvent && event.instanceKey == instanceKey,
+        )
         .cast<StateChangedEvent>()
         .map((event) => event.state);
   }
@@ -134,10 +140,7 @@ class SupervisorChannelClient {
           try {
             final state = ServerState.values.byName(stateName);
             _eventController.add(
-              StateChangedEvent(
-                instanceKey: instanceKey,
-                state: state,
-              ),
+              StateChangedEvent(instanceKey: instanceKey, state: state),
             );
           } catch (e) {
             // Unknown state from native code - log and skip
@@ -205,9 +208,10 @@ class SupervisorChannelClient {
   /// Fetch the service-side console history for [instanceKey] (kept natively
   /// so a reopened UI can catch up on lines pushed while it was away).
   Future<List<String>> consoleHistory(String instanceKey) async {
-    final result = await _channel.invokeMethod<List<dynamic>>('consoleHistory', {
-      'instanceKey': instanceKey,
-    });
+    final result = await _channel.invokeMethod<List<dynamic>>(
+      'consoleHistory',
+      {'instanceKey': instanceKey},
+    );
     return result?.cast<String>() ?? const <String>[];
   }
 

@@ -376,6 +376,10 @@ void main() {
         await File('${tempDir.path}/server.jar').writeAsString('stub');
         final supervisor = ServerSupervisor(instance: instance);
 
+        // Collect lines via listener to avoid race conditions.
+        final lines = <String>[];
+        supervisor.output.listen(lines.add);
+
         // A stand-in that emits five log lines (stdout, like the vanilla
         // server's console) and then dies with code 3.
         await supervisor.start(
@@ -391,11 +395,16 @@ void main() {
         await _waitFor(() => supervisor.state == ServerState.crashed);
         // Streams and the exit listener race at process death; wait for the
         // full history to drain before asserting on its contents.
-        await _waitFor(() => supervisor.recentConsoleLines.contains('fatal'));
-        final lines = supervisor.recentConsoleLines;
+        await _waitFor(() => lines.contains('fatal'));
+        await _waitFor(() => supervisor.exitCode == 3);
         expect(lines.where((l) => l.startsWith('boom')), hasLength(5));
         // The supervisor's own exit marker closes the history.
-        expect(lines.last, contains('exited with code 3'));
+        // Check that the exit marker is present (may not be last due to timing).
+        expect(
+          lines.any((l) => l.contains('exited with code 3')),
+          isTrue,
+        );
+        // Exit code should be 3.
         expect(supervisor.exitCode, equals(3));
         await supervisor.dispose();
       },

@@ -11,6 +11,7 @@ import 'package:pocket_server/src/model/server_jar.dart';
 import 'package:pocket_server/src/pipeline.dart';
 import 'package:pocket_server/src/supervisor.dart';
 import 'package:pocket_server/src/supervisor_channel.dart';
+import 'package:pocket_server/widgets/server_creation_wizard.dart';
 
 void main() => runApp(const PocketServerApp());
 
@@ -506,6 +507,24 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
     }
   }
 
+  /// Show the 4-step creation wizard dialog.
+  void _showCreationWizard() {
+    final catalog = _catalog;
+    final selectedVersion = _selectedVersion;
+    if (catalog == null || selectedVersion == null) return;
+
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => ServerCreationWizard(
+        context: context,
+        catalog: catalog,
+        selectedVersion: selectedVersion,
+        onVersionAccepted: () => _createAndStart(),
+      ),
+    );
+  }
+
   /// Create a brand-new instance (Tier-2 acquisition + EULA) and start it
   /// through the foreground service (T6).
   Future<void> _createAndStart() async {
@@ -719,14 +738,14 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
                           ? null
                           : _selectedVersion == null
                           ? null
-                          : _createAndStart,
+                          : () => _showCreationWizard(),
                       icon: _busy
                           ? const SizedBox.square(
                               dimension: 16,
                               child: CircularProgressIndicator(strokeWidth: 2),
                             )
                           : const Icon(Icons.create),
-                      label: Text(_busy ? 'Working…' : 'Create & start'),
+                      label: Text(_busy ? 'Working…' : 'Create Wizard'),
                     ),
                   ),
                   const SizedBox(width: 8),
