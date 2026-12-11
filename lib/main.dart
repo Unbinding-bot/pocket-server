@@ -294,7 +294,12 @@ class _SkeletonScreenState extends State<SkeletonScreen> {
                       style: TextStyle(color: Theme.of(context).colorScheme.outline)),
                 ],
                 const SizedBox(height: 4),
-                Text(_status, style: const TextStyle(fontSize: 12)),
+                Text(
+                  _status,
+                  style: const TextStyle(fontSize: 12),
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                ),
                 const SizedBox(height: 8),
                 // Live console.
                 Expanded(

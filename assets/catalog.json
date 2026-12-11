@@ -3,7 +3,7 @@
     "1.16.5": {
       "jdk_major": 8,
       "mirror": "https://github.com/Unbinding-bot/pocket-server/releases/download/jre-mirror/unpacked-jre8.tar.gz",
-      "sha512": "8673a8151c43d344da124c82dbdb953ab56c8bb478dfd41d74e42f7b96d5a1b595f776bbad76f3f93d35c3dd7ef7c3e7359b268942fcfd4b42de71d16e506b24"
+      "sha512": "f1ceb9454b17aabea55eb9bc0524050f30fae4c3f4c77f58534f3fbbae9b92491ad3fd513eeeabd08448abba55dab0f3c188352c08dc0488832bb28bd40039a3"
     },
     "1.17": {
       "jdk_major": 17,
