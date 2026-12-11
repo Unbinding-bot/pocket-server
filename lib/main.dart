@@ -184,9 +184,8 @@ Future<List<ServerInstance>> _discoverInstances(
 }
 
 /// Instance list screen: discovers all instances, shows live state badges,
-/// and allows starting/stopping individual instances while maintaining
-/// the existing single-instance debug capability.
-/// T6: Uses MethodChannel to communicate with foreground service supervisor.
+/// and starts/stops individual instances through the foreground service
+/// supervisor (T6).
 class InstanceListScreen extends StatefulWidget {
   const InstanceListScreen({super.key});
 
@@ -201,21 +200,23 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
   double _progress = 0;
   bool _busy = false;
 
-  // Single-instance debug supervisor (legacy capability)
-  ServerSupervisor? _supervisor;
-  final List<String> _console = [];
-  final TextEditingController _commandController = TextEditingController();
-
   // Multiple-instance tracking. Keyed by instance rootDir (stable identity).
   List<ServerInstance> _instances = [];
   final Map<String, ServerState> _instanceStates = {};
   final Map<String, bool> _instanceBusy = {};
   final Map<String, int?> _instanceExitCodes = {};
-  final Map<String, List<String>> _instanceCrashLines = {};
+  final Map<String, List<String>> _instanceConsoleLines = {};
+  final Map<String, TextEditingController> _commandControllers = {};
 
-  // Channel client for foreground service communication
+  /// Console lines kept per instance in the UI (the service keeps its own
+  /// history with the same limit for reconnects).
+  static const int _consoleLineLimit = 200;
+
+  // Channel client for foreground service communication (T6): the one path
+  // to the supervisor — no in-process fallback (ADR-0007).
   late final SupervisorChannelClient _channelClient;
   StreamSubscription<ServiceState>? _serviceStateSubscription;
+  StreamSubscription<SupervisorEvent>? _eventsSubscription;
 
   @override
   void initState() {
@@ -233,35 +234,72 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
       serviceChannel: serviceChannel,
     );
 
-    // Listen for service state changes
+    // Pushed lifecycle + console events from the service (T6).
+    _eventsSubscription = _channelClient.events.listen(_onSupervisorEvent);
+
+    // Service announcements: resync instance states when it starts.
     _serviceStateSubscription = _channelClient.serviceState().listen((state) {
-      // Service state changes - may need to refresh instances
+      if (state == ServiceState.running) _refreshInstances();
     });
   }
 
   @override
   void dispose() {
     _serviceStateSubscription?.cancel();
+    _eventsSubscription?.cancel();
     _channelClient.dispose();
-    _supervisor?.dispose();
-    _commandController.dispose();
+    for (final controller in _commandControllers.values) {
+      controller.dispose();
+    }
     super.dispose();
   }
 
-  /// Callback for console output from legacy supervisor.
-  void _onConsoleLine(String line) {
+  /// Pushed console/state/exit events from the supervisor service (T6).
+  void _onSupervisorEvent(SupervisorEvent event) {
     if (!mounted) return;
-    setState(() {
-      _console.add(line);
-    });
+    switch (event) {
+      case ConsoleLineEvent(:final instanceKey, :final line):
+        setState(() {
+          final lines = _instanceConsoleLines.putIfAbsent(
+            instanceKey,
+            () => [],
+          );
+          lines.add(line);
+          if (lines.length > _consoleLineLimit) {
+            lines.removeRange(0, lines.length - _consoleLineLimit);
+          }
+        });
+      case StateChangedEvent(:final instanceKey, :final state):
+        setState(() {
+          _instanceStates[instanceKey] = state;
+          _instanceBusy[instanceKey] = false;
+          _status = '${_instanceName(instanceKey)}: ${state.name}';
+        });
+      case ExitEvent(:final instanceKey, :final exitCode):
+        setState(() {
+          _instanceExitCodes[instanceKey] = exitCode;
+          _instanceBusy[instanceKey] = false;
+        });
+    }
   }
 
-  /// Callback for state changes from legacy supervisor.
-  void _onStateChanged(ServerState state) {
-    if (!mounted) return;
-    setState(() {
-      _status = 'server state: ${state.name}';
-    });
+  /// Last path segment of an instance key, for status lines.
+  String _instanceName(String key) => key.split(Platform.pathSeparator).last;
+
+  bool _isInstanceActive(String key) {
+    final state = _instanceStates[key];
+    return state == ServerState.starting || state == ServerState.running;
+  }
+
+  /// Crash diagnostics for a card: the recorded console lines while the
+  /// instance is crashed (the service pushes its own exit summary line too).
+  List<String> _crashLinesFor(String key) {
+    if (_instanceStates[key] != ServerState.crashed) return const [];
+    return _instanceConsoleLines[key] ?? const [];
+  }
+
+  TextEditingController _commandControllerFor(String key) {
+    return _commandControllers.putIfAbsent(key, TextEditingController.new);
   }
 
   Future<void> _loadCatalog() async {
@@ -276,28 +314,39 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
     }
   }
 
-  /// Refresh instances and query their status from the service.
+  /// Refresh instances and query their status from the service (T6).
   Future<void> _refreshInstances() async {
     if (!mounted) return;
     try {
       final instances = await _discoverInstances(_catalog);
 
-      // Query status for all discovered instances from the service
+      // Seed every discovered instance so the cards never dereference a
+      // missing map entry (the old crash after Refresh), then query live
+      // status from the service and pull console history for instances this
+      // UI session has not been watching (the reconnect path, T6).
       for (final instance in instances) {
+        _instanceBusy.putIfAbsent(instance.rootDir, () => false);
+        _instanceConsoleLines.putIfAbsent(instance.rootDir, () => []);
         try {
           final status = await _channelClient.getStatus(instance.rootDir);
-          setState(() {
-            _instanceStates[instance.rootDir] = status.state;
-            _instanceExitCodes[instance.rootDir] = status.exitCode;
-          });
+          _instanceStates[instance.rootDir] = status.state;
+          _instanceExitCodes[instance.rootDir] = status.exitCode;
+          final lines = _instanceConsoleLines[instance.rootDir]!;
+          if (status.state != ServerState.stopped && lines.isEmpty) {
+            final history = await _channelClient.consoleHistory(
+              instance.rootDir,
+            );
+            if (history.isNotEmpty) {
+              setState(() => _instanceConsoleLines[instance.rootDir] = history);
+            }
+          }
         } catch (e) {
           // If status query fails, assume stopped
-          setState(() {
-            _instanceStates[instance.rootDir] = ServerState.stopped;
-          });
+          _instanceStates[instance.rootDir] = ServerState.stopped;
         }
       }
 
+      if (!mounted) return;
       setState(() {
         _instances = instances;
         _instanceStates.removeWhere(
@@ -309,9 +358,14 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
         _instanceExitCodes.removeWhere(
           (key, _) => !_instances.any((i) => i.rootDir == key),
         );
-        _instanceCrashLines.removeWhere(
+        _instanceConsoleLines.removeWhere(
           (key, _) => !_instances.any((i) => i.rootDir == key),
         );
+        for (final key in _commandControllers.keys.toList()) {
+          if (!_instances.any((i) => i.rootDir == key)) {
+            _commandControllers.remove(key)?.dispose();
+          }
+        }
         _status = 'discovered ${instances.length} instance(s)';
       });
     } catch (e) {
@@ -329,6 +383,8 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
     setState(() {
       _instanceBusy[key] = true;
       _status = 'starting instance ${instance.minecraftVersion}…';
+      // Fresh console for a fresh run (the service resets its history too).
+      _instanceConsoleLines[key] = [];
     });
 
     try {
@@ -379,7 +435,7 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
         return;
       }
 
-      // T6: Start through the channel, not via local supervisor
+      // T6: Start through the channel — the service is the only supervisor.
       await _channelClient.startInstance(
         instanceKey: key,
         command: instance.jvmArguments(javaBinary: javaBinary),
@@ -389,6 +445,9 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
 
       if (!mounted) return;
       setState(() {
+        // The service also pushes stateChanged(starting); seed only if that
+        // push is still in flight.
+        _instanceStates[key] ??= ServerState.starting;
         _status = 'JVM started — waiting for ready line';
       });
     } catch (e) {
@@ -413,11 +472,12 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
     });
 
     try {
-      // T6: Stop through the channel, not via local supervisor
+      // T6: Stop through the channel — the service writes "stop" to the
+      // child's stdin; the pushed stateChanged/exit events finish the story.
       await _channelClient.stopInstance(key);
       if (!mounted) return;
       setState(() {
-        _status = 'instance ${instance.minecraftVersion} stopped';
+        _status = 'stop requested for ${instance.minecraftVersion}';
       });
     } catch (e) {
       if (!mounted) return;
@@ -429,42 +489,29 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
     }
   }
 
-  /// Send command to legacy single-instance supervisor.
-  Future<void> _sendCommand() async {
-    final command = _commandController.text.trim();
+  /// Send a command to a running instance over the supervisor channel (T6).
+  Future<void> _sendCommand(String instanceKey) async {
+    final controller = _commandControllers[instanceKey];
+    final command = controller?.text.trim() ?? '';
     if (command.isEmpty) return;
-
-    // Try channel client first, then fall back to legacy supervisor
     try {
-      if (_supervisor?.isRunning == true) {
-        await _channelClient.sendCommand(
-          instanceKey: _supervisor!.instance.rootDir,
-          command: command,
-        );
-        _commandController.clear();
-        return;
-      }
+      await _channelClient.sendCommand(
+        instanceKey: instanceKey,
+        command: command,
+      );
+      controller?.clear();
     } catch (e) {
-      // Fall back to legacy direct call
-      await _supervisor?.sendCommand(command);
-      _commandController.clear();
-      return;
+      if (!mounted) return;
+      setState(() => _status = 'command failed: $e');
     }
-
-    _commandController.clear();
   }
 
-  // Legacy single-instance start (same as original _createAndStart logic)
-  // T6: Uses MethodChannel to communicate with foreground service supervisor
-  Future<void> _createAndStartLegacy() async {
+  /// Create a brand-new instance (Tier-2 acquisition + EULA) and start it
+  /// through the foreground service (T6).
+  Future<void> _createAndStart() async {
     final catalog = _catalog;
     final version = _selectedVersion;
-    if (catalog == null ||
-        version == null ||
-        _busy ||
-        _supervisor?.isRunning == true) {
-      return;
-    }
+    if (catalog == null || version == null || _busy) return;
 
     final entry = catalog.find(version);
     final jar = catalog.findServerJar(version);
@@ -490,6 +537,13 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
         jdkMajor: entry.jdkMajor,
       );
 
+      final existing = _instanceStates[instanceDir];
+      if (existing == ServerState.running || existing == ServerState.starting) {
+        if (!mounted) return;
+        setState(() => _status = 'MC $version is already running');
+        return;
+      }
+
       setState(() => _status = 'accepting EULA…');
       await instance.acceptEula();
 
@@ -499,23 +553,18 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
       );
       final javaBinary = await ServerInstance.resolveJavaBinary(runtimeDir);
       if (javaBinary == null) {
+        if (!mounted) return;
         setState(() => _status = 'java launcher not found in $runtimeDir');
         return;
       }
 
-      // T6: Use channel client instead of local supervisor
-      final supervisor = ServerSupervisor(
-        instance: instance,
-        onLine: _onConsoleLine,
-        readyPattern: RegExp(r'Done \(.+\)! For help, type "help"'),
-      );
+      setState(() {
+        _status = 'starting JVM child process…';
+        // Fresh console for a fresh run (the service resets its history too).
+        _instanceConsoleLines[instanceDir] = [];
+      });
 
-      // Update state from channel status
-      supervisor.stateChanged.listen(_onStateChanged);
-
-      setState(() => _status = 'starting JVM child process…');
-
-      // Start through the channel, not via local supervisor
+      // T6: Start through the channel — the service is the only supervisor.
       await _channelClient.startInstance(
         instanceKey: instanceDir,
         command: instance.jvmArguments(javaBinary: javaBinary),
@@ -523,10 +572,13 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
         libraryDirs: ServerInstance.libraryDirsForJava(javaBinary),
       );
 
+      if (!mounted) return;
       setState(() {
-        _supervisor = supervisor;
+        _instanceStates[instanceDir] ??= ServerState.starting;
         _status = 'JVM started — waiting for ready line';
       });
+      // Pick up the freshly created instance dir as a card.
+      await _refreshInstances();
     } on InsufficientSpaceException catch (e) {
       setState(() => _status = 'disk: $e');
     } on ChecksumMismatchException catch (e) {
@@ -534,7 +586,7 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
     } catch (e) {
       setState(() => _status = 'failed: $e');
     } finally {
-      setState(() => _busy = false);
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -608,27 +660,7 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
     final catalog = _catalog;
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('PocketServer'),
-        actions: [
-          // Legacy debug surface toggle
-          IconButton(
-            icon: const Icon(Icons.code),
-            tooltip: 'Legacy debug screen',
-            onPressed: () {
-              // Navigate to a debug view showing the single-instance state
-              // For now, just show a snackbar indicating the legacy screen is available
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text(
-                    'Legacy debug surface: SkeletonScreen (not navigable from here)',
-                  ),
-                ),
-              );
-            },
-          ),
-        ],
-      ),
+      appBar: AppBar(title: const Text('PocketServer')),
       body: RefreshIndicator(
         onRefresh: _refreshInstances,
         child: SingleChildScrollView(
@@ -671,7 +703,7 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
                         ),
                       ),
                   ],
-                  onChanged: _busy || _supervisor?.isRunning == true
+                  onChanged: _busy
                       ? null
                       : (v) => setState(() => _selectedVersion = v),
                 ),
@@ -683,11 +715,11 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
                 children: [
                   Expanded(
                     child: FilledButton.icon(
-                      onPressed: _busy || _supervisor?.isRunning == true
+                      onPressed: _busy
                           ? null
                           : _selectedVersion == null
                           ? null
-                          : _createAndStartLegacy,
+                          : _createAndStart,
                       icon: _busy
                           ? const SizedBox.square(
                               dimension: 16,
@@ -726,87 +758,101 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
                     style: TextStyle(color: Colors.grey),
                   ),
                 )
-              else ...[
+              else
                 for (final instance in _instances)
-                  Builder(
-                    builder: (_) {
-                      return InstanceCard(
-                        instance: instance,
-                        state: _instanceStates[instance.rootDir]!,
-                        exitCode: _instanceExitCodes[instance.rootDir],
-                        crashLines:
-                            _instanceCrashLines[instance.rootDir] ?? const [],
-                        onStart: () => _startInstance(instance),
-                        onStop: () => _stopInstance(instance),
-                        busy: _instanceBusy[instance.rootDir]!,
-                      );
-                    },
+                  InstanceCard(
+                    instance: instance,
+                    state:
+                        _instanceStates[instance.rootDir] ??
+                        ServerState.stopped,
+                    exitCode: _instanceExitCodes[instance.rootDir],
+                    crashLines: _crashLinesFor(instance.rootDir),
+                    onStart: () => _startInstance(instance),
+                    onStop: () => _stopInstance(instance),
+                    busy: _instanceBusy[instance.rootDir] ?? false,
                   ),
-              ],
 
-              const SizedBox(height: 16),
-
-              // Single-instance debug console (legacy capability)
-              if (_supervisor != null || _supervisor?.isRunning == true) ...[
-                const Padding(
-                  padding: EdgeInsets.only(bottom: 8),
-                  child: Text(
-                    'Single-Instance Debug Console (legacy)',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
-                  ),
-                ),
-                const Divider(height: 1),
-                SizedBox(
-                  height: 200,
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: Theme.of(
-                        context,
-                      ).colorScheme.surfaceContainerHighest,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    padding: const EdgeInsets.all(8),
-                    child: ListView.builder(
-                      itemCount: _console.length,
-                      itemBuilder: (context, i) => Text(
-                        _console[i],
-                        style: const TextStyle(
-                          fontFamily: 'monospace',
-                          fontSize: 11,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _commandController,
-                        enabled: _supervisor?.isRunning == true,
-                        decoration: const InputDecoration(
-                          hintText: 'server command (e.g. stop, say hi)',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                        onSubmitted: (_) => _sendCommand(),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    IconButton.filled(
-                      onPressed: _supervisor?.isRunning == true
-                          ? _sendCommand
-                          : null,
-                      icon: const Icon(Icons.send),
-                    ),
-                  ],
-                ),
-              ],
+              // Live console + command input for each running instance (T6):
+              // lines stream over the supervisor channel; a reopened app
+              // reconnects through consoleHistory in _refreshInstances.
+              for (final instance in _instances)
+                if (_isInstanceActive(instance.rootDir))
+                  _consolePanelFor(instance),
             ],
           ),
         ),
       ),
+    );
+  }
+
+  /// Console view + command input for one active instance, fed by the
+  /// supervisor channel's consoleLine pushes.
+  Widget _consolePanelFor(ServerInstance instance) {
+    final key = instance.rootDir;
+    final lines = _instanceConsoleLines[key] ?? const <String>[];
+    final controller = _commandControllerFor(key);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SizedBox(height: 8),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 4),
+          child: Text(
+            'Console — ${instance.minecraftVersion}',
+            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
+          ),
+        ),
+        SizedBox(
+          height: 200,
+          child: Container(
+            decoration: BoxDecoration(
+              color: Theme.of(context).colorScheme.surfaceContainerHighest,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            padding: const EdgeInsets.all(8),
+            child: lines.isEmpty
+                ? const Center(
+                    child: Text(
+                      'waiting for output…',
+                      style: TextStyle(fontSize: 11),
+                    ),
+                  )
+                : ListView.builder(
+                    // Newest line at the bottom edge, scrolled into view.
+                    reverse: true,
+                    itemCount: lines.length,
+                    itemBuilder: (context, i) => Text(
+                      lines[lines.length - 1 - i],
+                      style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 11,
+                      ),
+                    ),
+                  ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: controller,
+                decoration: const InputDecoration(
+                  hintText: 'server command (e.g. stop, say hi)',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+                onSubmitted: (_) => _sendCommand(key),
+              ),
+            ),
+            const SizedBox(width: 8),
+            IconButton.filled(
+              onPressed: () => _sendCommand(key),
+              icon: const Icon(Icons.send),
+            ),
+          ],
+        ),
+      ],
     );
   }
 }

@@ -56,12 +56,12 @@
             android:name="flutterEmbedding"
             android:value="2" />
 
-            <!-- Foreground service for supervisor (T6) -->
+            <!-- Foreground service for the supervisor (T6, ADR-0007): runs in
+                 the app's main process so it shares the engine's messenger;
+                 no foregroundServiceType at targetSdk 28. -->
             <service
                 android:name=".SupervisorService"
-                android:exported="false"
-                android:foregroundServiceType="location"
-                android:process=":supervisor" />
+                android:exported="false" />
     </application>
 
     <queries>

@@ -7,6 +7,17 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
+/**
+ * The Flutter entry activity (ADR-0007): owns both channels while the engine
+ * lives and forwards supervisor calls to the running [SupervisorService].
+ *
+ * The service runs in this app's main process precisely so it can share the
+ * engine's binary messenger — MainActivity hands the service the supervisor
+ * channel as its push target and delegates every UI call to the service
+ * singleton. Until the service has been started (and its `onCreate` has run),
+ * calls arrive here with no singleton to answer: the gate starts the service
+ * and reports not-yet-ready rather than pretending success.
+ */
 class MainActivity : FlutterActivity() {
     private val SERVICE_CHANNEL = "pocket_server/service"
     private val SUPERVISOR_CHANNEL = "pocket_server/supervisor"
@@ -14,14 +25,12 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
-        // Set up MethodChannel to start/stop the foreground service
+        // Start/stop the foreground service on the activity's request.
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SERVICE_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "startService" -> {
-                        val intent = Intent(this, SupervisorService::class.java)
-                        // Use ContextCompat for compatibility with Android 12+
-                        ContextCompat.startForegroundService(this, intent)
+                        startSupervisorService()
                         result.success(null)
                     }
                     "stopService" -> {
@@ -33,24 +42,37 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
-        // Set up supervisor channel for service-to-UI communication
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SUPERVISOR_CHANNEL)
-            .setMethodCallHandler { call, result ->
-                // Handle responses from the supervisor service
-                result.success(null)
+        // The supervisor channel is dual-direction: UI calls delegate to the
+        // service singleton; pushes from the service go back over this same
+        // channel, so the service needs it as soon as the engine exists.
+        val supervisorChannel =
+            MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SUPERVISOR_CHANNEL)
+        SupervisorService.setPushChannel(supervisorChannel)
+        supervisorChannel.setMethodCallHandler { call, result ->
+            val service = SupervisorService.getInstance()
+            if (service == null) {
+                // Readiness gate: the service hasn't bound to this process yet
+                // (first start is still in flight). Kick it off so the next
+                // call lands, and tell the UI to retry rather than lying with
+                // a success that started nothing.
+                startSupervisorService()
+                result.error("SERVICE_NOT_READY", "Supervisor service is starting; retry", null)
+            } else {
+                service.handleMethodCall(call, result)
             }
-
-        // Keep reference to FlutterEngine for service setup
-        flutterEngine.dartExecutor.binaryMessenger
+        }
     }
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
+    override fun onDestroy() {
+        // The engine is going away: the service must not push into a dead
+        // messenger (and must not keep serving channel calls for it).
+        SupervisorService.setPushChannel(null)
+        super.onDestroy()
+    }
 
-        // Start the SupervisorService on app launch if not already running
-        // The service is a foreground service, so it will survive app swipe
-        // It will be stopped when no instances are running
+    private fun startSupervisorService() {
         val intent = Intent(this, SupervisorService::class.java)
+        // ContextCompat for foreground-service start rules on Android 12+.
         ContextCompat.startForegroundService(this, intent)
     }
 }
