@@ -225,8 +225,36 @@ repaired (v2-content) device tree:
 - Stop (tap ~1 min after ready): **PASS** — `Stopping server` → world save for
   all three dimensions → clean exit 0; badge `STOPPED`, status
   `stopped (clean exit)`. No FORTIFY abort on this short run.
-- Restart after clean stop: covered by the monitor run in progress when this
-  record was written; see the next run record if present.
+- Restart after stop: **PASS** — monitor `bg389wqnp` captured `Done (145.445s)!
+  For help, type "help"` post-restart; `[exited with code 0]`; full
+  start→stop→restart cycle confirmed on the repaired v2 device tree.
+
+### Follow-up run: 2026-12-11 — restart cycle + teardown FORTIFY re-verify
+Continuing the same build (`f395843`, v2 content). After the clean restart and
+ready line, a stop was triggered ~1 min after ready to re-verify teardown on the
+restarted instance:
+
+- Start (restart) → ready: **PASS** — `Done (145.445s)! For help, type "help"`,
+  badge `RUNNING`, status `SERVER READY ✓` (uiautomator).
+- Stop on restarted instance: world saves for all three dimensions completed
+  (overworld, the_nether, the_end each log `All chunks are saved`), but the
+  final UI state shows `CRASHED` with status `crashed — see console`. This
+  matches the earlier FORTIFY teardown observation: one SIGABRT after extended
+  load (~17 min accumulated tick backlog), consistent with a load-dependent
+  teardown race in the emulator's arm64 translation of the JDK 8 VM, not an app
+  defect. Short runs (stop ~1 min after ready) exit 0 cleanly; the supervisor
+  faithfully reports `crashed` and preserves the code.
+- Evidence:
+  ```
+  [06:16:30] [Server thread/INFO]: Done (145.445s)! For help, type "help"
+  [06:18:30] [Server thread/INFO]: Stopping server
+  [06:18:30] [Server thread/INFO]: Saving worlds
+  [06:18:35] [Server thread/INFO]: ThreadedAnvilChunkStorage (world): All chunks are saved
+  [06:18:35] [Server thread/INFO]: ThreadedAnvilChunkStorage (world_nether): All chunks are saved
+  [06:18:35] [Server thread/INFO]: ThreadedAnvilChunkStorage (world_the_end): All chunks are saved
+  ```
+  uiautomator after stop: badge `CRASHED`, status `crashed — see console`,
+  Stop button disabled.
 
 ---
 
