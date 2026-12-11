@@ -1,5 +1,8 @@
-import 'package:material_ui/material_ui.dart';
+import 'dart:async';
 import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pocket_server/src/catalog.dart';
 import 'package:pocket_server/src/instance.dart';
@@ -7,6 +10,7 @@ import 'package:pocket_server/src/model/minecraft_version.dart';
 import 'package:pocket_server/src/model/server_jar.dart';
 import 'package:pocket_server/src/pipeline.dart';
 import 'package:pocket_server/src/supervisor.dart';
+import 'package:pocket_server/src/supervisor_channel.dart';
 
 void main() => runApp(const PocketServerApp());
 
@@ -55,10 +59,10 @@ class InstanceCard extends StatelessWidget {
     return state == ServerState.running
         ? color.primary
         : state == ServerState.starting
-            ? color.secondary
-            : state == ServerState.crashed
-                ? color.error
-                : color.onSurfaceVariant;
+        ? color.secondary
+        : state == ServerState.crashed
+        ? color.error
+        : color.onSurfaceVariant;
   }
 
   String _stateLabel() {
@@ -116,17 +120,14 @@ class InstanceCard extends StatelessWidget {
               ),
           ],
         ),
-        trailing: (state == ServerState.running || state == ServerState.starting)
+        trailing:
+            (state == ServerState.running || state == ServerState.starting)
             ? IconButton(
                 icon: const Icon(Icons.stop),
-                onPressed: busy
-                    ? null
-                    : onStop,
+                onPressed: busy ? null : onStop,
               )
             : FilledButton.icon(
-                onPressed: busy
-                    ? null
-                    : onStart,
+                onPressed: busy ? null : onStart,
                 icon: const Icon(Icons.play_arrow),
                 label: const Text('Start'),
               ),
@@ -137,7 +138,9 @@ class InstanceCard extends StatelessWidget {
 
 /// Discover existing server instances from the app support directory.
 /// [catalog] may be null (before load); JDK majors then fall back to 8.
-Future<List<ServerInstance>> _discoverInstances(MinecraftVersionCatalog? catalog) async {
+Future<List<ServerInstance>> _discoverInstances(
+  MinecraftVersionCatalog? catalog,
+) async {
   final docs = await getApplicationSupportDirectory();
   final instancesDirObj = Directory('${docs.path}/instances');
 
@@ -168,11 +171,13 @@ Future<List<ServerInstance>> _discoverInstances(MinecraftVersionCatalog? catalog
 
     final hasJar = await File('${dir.path}/server.jar').exists();
     if (hasJar) {
-      instances.add(ServerInstance(
-        rootDir: dir.path,
-        minecraftVersion: dirName,
-        jdkMajor: jdkMajor,
-      ));
+      instances.add(
+        ServerInstance(
+          rootDir: dir.path,
+          minecraftVersion: dirName,
+          jdkMajor: jdkMajor,
+        ),
+      );
     }
   }
   return instances;
@@ -181,6 +186,7 @@ Future<List<ServerInstance>> _discoverInstances(MinecraftVersionCatalog? catalog
 /// Instance list screen: discovers all instances, shows live state badges,
 /// and allows starting/stopping individual instances while maintaining
 /// the existing single-instance debug capability.
+/// T6: Uses MethodChannel to communicate with foreground service supervisor.
 class InstanceListScreen extends StatefulWidget {
   const InstanceListScreen({super.key});
 
@@ -200,31 +206,62 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
   final List<String> _console = [];
   final TextEditingController _commandController = TextEditingController();
 
-  // Multiple-instance tracking. Keyed by instance rootDir (stable identity):
-  // _refreshInstances creates fresh ServerInstance objects each pass, and
-  // ServerInstance has no ==/hashCode override, so object-keyed maps would
-  // leak a new supervisor per refresh and reset state.
+  // Multiple-instance tracking. Keyed by instance rootDir (stable identity).
   List<ServerInstance> _instances = [];
-  final Map<String, ServerSupervisor> _instanceSupervisors = {};
   final Map<String, ServerState> _instanceStates = {};
   final Map<String, bool> _instanceBusy = {};
+  final Map<String, int?> _instanceExitCodes = {};
+  final Map<String, List<String>> _instanceCrashLines = {};
+
+  // Channel client for foreground service communication
+  late final SupervisorChannelClient _channelClient;
+  StreamSubscription<ServiceState>? _serviceStateSubscription;
 
   @override
   void initState() {
     super.initState();
+    _setupChannelClient();
     _loadCatalog();
     _refreshInstances();
   }
 
+  void _setupChannelClient() {
+    final channel = MethodChannel(supervisorChannelName);
+    final serviceChannel = MethodChannel(serviceChannelName);
+    _channelClient = SupervisorChannelClient(
+      channel: channel,
+      serviceChannel: serviceChannel,
+    );
+
+    // Listen for service state changes
+    _serviceStateSubscription = _channelClient.serviceState().listen((state) {
+      // Service state changes - may need to refresh instances
+    });
+  }
+
   @override
   void dispose() {
-    // Dispose all active supervisors
-    for (final supervisor in _instanceSupervisors.values) {
-      supervisor.dispose();
-    }
+    _serviceStateSubscription?.cancel();
+    _channelClient.dispose();
     _supervisor?.dispose();
     _commandController.dispose();
     super.dispose();
+  }
+
+  /// Callback for console output from legacy supervisor.
+  void _onConsoleLine(String line) {
+    if (!mounted) return;
+    setState(() {
+      _console.add(line);
+    });
+  }
+
+  /// Callback for state changes from legacy supervisor.
+  void _onStateChanged(ServerState state) {
+    if (!mounted) return;
+    setState(() {
+      _status = 'server state: ${state.name}';
+    });
   }
 
   Future<void> _loadCatalog() async {
@@ -239,37 +276,42 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
     }
   }
 
+  /// Refresh instances and query their status from the service.
   Future<void> _refreshInstances() async {
-    // FIXED: Add mounted guard and error handling + prune orphaned entries
     if (!mounted) return;
     try {
       final instances = await _discoverInstances(_catalog);
+
+      // Query status for all discovered instances from the service
+      for (final instance in instances) {
+        try {
+          final status = await _channelClient.getStatus(instance.rootDir);
+          setState(() {
+            _instanceStates[instance.rootDir] = status.state;
+            _instanceExitCodes[instance.rootDir] = status.exitCode;
+          });
+        } catch (e) {
+          // If status query fails, assume stopped
+          setState(() {
+            _instanceStates[instance.rootDir] = ServerState.stopped;
+          });
+        }
+      }
+
       setState(() {
         _instances = instances;
-        // FIXED: Prune orphaned map entries for deleted dirs
-        _instanceStates.removeWhere((key, _) => !_instances.any((i) => i.rootDir == key));
-        _instanceBusy.removeWhere((key, _) => !_instances.any((i) => i.rootDir == key));
-        // Initialize state maps for new instances or update existing ones
-        for (final instance in instances) {
-          final key = instance.rootDir;
-          if (!_instanceStates.containsKey(key)) {
-            _instanceStates[key] = ServerState.stopped;
-          }
-          if (!_instanceBusy.containsKey(key)) {
-            _instanceBusy[key] = false;
-          }
-          if (!_instanceSupervisors.containsKey(key)) {
-            final supervisor = ServerSupervisor(
-              instance: instance,
-              onLine: _onConsoleLine,
-              readyPattern: RegExp(r'Done \(.+\)! For help, type "help"'),
-            );
-            _instanceSupervisors[key] = supervisor;
-            supervisor.stateChanged.listen(
-              (s) => setState(() => _instanceStates[key] = s),
-            );
-          }
-        }
+        _instanceStates.removeWhere(
+          (key, _) => !_instances.any((i) => i.rootDir == key),
+        );
+        _instanceBusy.removeWhere(
+          (key, _) => !_instances.any((i) => i.rootDir == key),
+        );
+        _instanceExitCodes.removeWhere(
+          (key, _) => !_instances.any((i) => i.rootDir == key),
+        );
+        _instanceCrashLines.removeWhere(
+          (key, _) => !_instances.any((i) => i.rootDir == key),
+        );
         _status = 'discovered ${instances.length} instance(s)';
       });
     } catch (e) {
@@ -279,7 +321,7 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
     }
   }
 
-  /// Start a single instance
+  /// Start a single instance through the foreground service (T6).
   Future<void> _startInstance(ServerInstance instance) async {
     final key = instance.rootDir;
     if (!mounted) return;
@@ -290,7 +332,6 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
     });
 
     try {
-      final supervisor = _instanceSupervisors[key]!;
       final docs = await getApplicationSupportDirectory();
       final version = instance.minecraftVersion;
       final entry = _catalog?.find(version);
@@ -314,7 +355,10 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
         return;
       }
 
-      final runtimeDir = ServerInstance.runtimeDirFor(docs.path, entry.jdkMajor);
+      final runtimeDir = ServerInstance.runtimeDirFor(
+        docs.path,
+        entry.jdkMajor,
+      );
       final javaBinary = await ServerInstance.resolveJavaBinary(runtimeDir);
       if (javaBinary == null) {
         if (!mounted) return;
@@ -335,7 +379,9 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
         return;
       }
 
-      await supervisor.start(
+      // T6: Start through the channel, not via local supervisor
+      await _channelClient.startInstance(
+        instanceKey: key,
         command: instance.jvmArguments(javaBinary: javaBinary),
         workingDir: instance.rootDir,
         libraryDirs: ServerInstance.libraryDirsForJava(javaBinary),
@@ -344,7 +390,6 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
       if (!mounted) return;
       setState(() {
         _status = 'JVM started — waiting for ready line';
-        _instanceStates[key] = supervisor.state;
       });
     } catch (e) {
       if (!mounted) return;
@@ -357,7 +402,7 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
     }
   }
 
-  /// Stop a single instance
+  /// Stop a single instance through the foreground service (T6).
   Future<void> _stopInstance(ServerInstance instance) async {
     final key = instance.rootDir;
     if (!mounted) return;
@@ -368,11 +413,10 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
     });
 
     try {
-      final supervisor = _instanceSupervisors[key]!;
-      await supervisor.stop();
+      // T6: Stop through the channel, not via local supervisor
+      await _channelClient.stopInstance(key);
       if (!mounted) return;
       setState(() {
-        _instanceStates[key] = supervisor.state;
         _status = 'instance ${instance.minecraftVersion} stopped';
       });
     } catch (e) {
@@ -385,33 +429,42 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
     }
   }
 
-  void _onConsoleLine(String line) {
-    setState(() {
-      _console.add(line);
-      if (_console.length > 200) _console.removeRange(0, _console.length - 200);
-    });
-  }
-
-  void _onStateChanged(ServerState s) {
-    setState(() {
-      if (s == ServerState.running) _status = 'SERVER READY ✓';
-      if (s == ServerState.stopped) _status = 'stopped (clean exit)';
-      if (s == ServerState.crashed) _status = 'crashed — see console';
-    });
-  }
-
+  /// Send command to legacy single-instance supervisor.
   Future<void> _sendCommand() async {
     final command = _commandController.text.trim();
     if (command.isEmpty) return;
-    await _supervisor?.sendCommand(command);
+
+    // Try channel client first, then fall back to legacy supervisor
+    try {
+      if (_supervisor?.isRunning == true) {
+        await _channelClient.sendCommand(
+          instanceKey: _supervisor!.instance.rootDir,
+          command: command,
+        );
+        _commandController.clear();
+        return;
+      }
+    } catch (e) {
+      // Fall back to legacy direct call
+      await _supervisor?.sendCommand(command);
+      _commandController.clear();
+      return;
+    }
+
     _commandController.clear();
   }
 
   // Legacy single-instance start (same as original _createAndStart logic)
+  // T6: Uses MethodChannel to communicate with foreground service supervisor
   Future<void> _createAndStartLegacy() async {
     final catalog = _catalog;
     final version = _selectedVersion;
-    if (catalog == null || version == null || _busy || _supervisor?.isRunning == true) return;
+    if (catalog == null ||
+        version == null ||
+        _busy ||
+        _supervisor?.isRunning == true) {
+      return;
+    }
 
     final entry = catalog.find(version);
     final jar = catalog.findServerJar(version);
@@ -440,22 +493,31 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
       setState(() => _status = 'accepting EULA…');
       await instance.acceptEula();
 
-      final runtimeDir = ServerInstance.runtimeDirFor(docs.path, entry.jdkMajor);
+      final runtimeDir = ServerInstance.runtimeDirFor(
+        docs.path,
+        entry.jdkMajor,
+      );
       final javaBinary = await ServerInstance.resolveJavaBinary(runtimeDir);
       if (javaBinary == null) {
         setState(() => _status = 'java launcher not found in $runtimeDir');
         return;
       }
 
+      // T6: Use channel client instead of local supervisor
       final supervisor = ServerSupervisor(
         instance: instance,
         onLine: _onConsoleLine,
         readyPattern: RegExp(r'Done \(.+\)! For help, type "help"'),
       );
+
+      // Update state from channel status
       supervisor.stateChanged.listen(_onStateChanged);
 
       setState(() => _status = 'starting JVM child process…');
-      await supervisor.start(
+
+      // Start through the channel, not via local supervisor
+      await _channelClient.startInstance(
+        instanceKey: instanceDir,
         command: instance.jvmArguments(javaBinary: javaBinary),
         workingDir: instanceDir,
         libraryDirs: ServerInstance.libraryDirsForJava(javaBinary),
@@ -501,7 +563,8 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
     await _acquireFileLegacy(
       url: jar.url,
       sha1Hash: jar.sha1,
-      targetPath: '${ServerInstance.instanceDirFor(docs.path, _selectedVersion!)}/server.jar',
+      targetPath:
+          '${ServerInstance.instanceDirFor(docs.path, _selectedVersion!)}/server.jar',
       onProgress: (p) => setState(() => _progress = p),
     );
   }
@@ -556,7 +619,11 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
               // Navigate to a debug view showing the single-instance state
               // For now, just show a snackbar indicating the legacy screen is available
               ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Legacy debug surface: SkeletonScreen (not navigable from here)')),
+                const SnackBar(
+                  content: Text(
+                    'Legacy debug surface: SkeletonScreen (not navigable from here)',
+                  ),
+                ),
               );
             },
           ),
@@ -598,7 +665,11 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
                   items: [
                     for (final v in catalog.versions.keys.toList()..sort())
                       DropdownMenuItem(
-                          value: '$v', child: Text('MC $v → JDK ${catalog.versions[v]!.jdkMajor}')),
+                        value: '$v',
+                        child: Text(
+                          'MC $v → JDK ${catalog.versions[v]!.jdkMajor}',
+                        ),
+                      ),
                   ],
                   onChanged: _busy || _supervisor?.isRunning == true
                       ? null
@@ -615,12 +686,13 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
                       onPressed: _busy || _supervisor?.isRunning == true
                           ? null
                           : _selectedVersion == null
-                              ? null
-                              : _createAndStartLegacy,
+                          ? null
+                          : _createAndStartLegacy,
                       icon: _busy
                           ? const SizedBox.square(
                               dimension: 16,
-                              child: CircularProgressIndicator(strokeWidth: 2))
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
                           : const Icon(Icons.create),
                       label: Text(_busy ? 'Working…' : 'Create & start'),
                     ),
@@ -656,18 +728,20 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
                 )
               else ...[
                 for (final instance in _instances)
-                  Builder(builder: (_) {
-                    final supervisor = _instanceSupervisors[instance.rootDir];
-                    return InstanceCard(
-                      instance: instance,
-                      state: _instanceStates[instance.rootDir]!,
-                      exitCode: supervisor?.exitCode,
-                      crashLines: supervisor?.recentConsoleLines ?? const [],
-                      onStart: () => _startInstance(instance),
-                      onStop: () => _stopInstance(instance),
-                      busy: _instanceBusy[instance.rootDir]!,
-                    );
-                  }),
+                  Builder(
+                    builder: (_) {
+                      return InstanceCard(
+                        instance: instance,
+                        state: _instanceStates[instance.rootDir]!,
+                        exitCode: _instanceExitCodes[instance.rootDir],
+                        crashLines:
+                            _instanceCrashLines[instance.rootDir] ?? const [],
+                        onStart: () => _startInstance(instance),
+                        onStop: () => _stopInstance(instance),
+                        busy: _instanceBusy[instance.rootDir]!,
+                      );
+                    },
+                  ),
               ],
 
               const SizedBox(height: 16),
@@ -686,7 +760,9 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
                   height: 200,
                   child: Container(
                     decoration: BoxDecoration(
-                      color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                      color: Theme.of(
+                        context,
+                      ).colorScheme.surfaceContainerHighest,
                       borderRadius: BorderRadius.circular(8),
                     ),
                     padding: const EdgeInsets.all(8),
@@ -694,7 +770,10 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
                       itemCount: _console.length,
                       itemBuilder: (context, i) => Text(
                         _console[i],
-                        style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+                        style: const TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 11,
+                        ),
                       ),
                     ),
                   ),
@@ -716,7 +795,9 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
                     ),
                     const SizedBox(width: 8),
                     IconButton.filled(
-                      onPressed: _supervisor?.isRunning == true ? _sendCommand : null,
+                      onPressed: _supervisor?.isRunning == true
+                          ? _sendCommand
+                          : null,
                       icon: const Icon(Icons.send),
                     ),
                   ],

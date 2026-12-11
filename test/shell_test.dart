@@ -12,10 +12,7 @@ void main() {
     // Create button present when no version selected yet.
     expect(find.text('Create & start'), findsOneWidget);
     // No instances message.
-    expect(
-      find.textContaining('No instances found'),
-      findsOneWidget,
-    );
+    expect(find.textContaining('No instances found'), findsOneWidget);
     // No STOPPED badge since no instances are discovered yet in tests.
     expect(find.text('STOPPED'), findsNothing);
   });

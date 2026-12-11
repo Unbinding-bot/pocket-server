@@ -59,11 +59,11 @@ class ServerSupervisor {
   /// The most recent [consoleHistoryLimit] console lines, oldest first.
   /// Unmodifiable: the crash view renders this as instance state (T5 — crash
   /// captures exit code and the last console lines, not a hidden log).
-  List<String> get recentConsoleLines =>
-      List.unmodifiable(_consoleHistory.length <= consoleHistoryLimit
-          ? _consoleHistory
-          : _consoleHistory.sublist(
-              _consoleHistory.length - consoleHistoryLimit));
+  List<String> get recentConsoleLines => List.unmodifiable(
+    _consoleHistory.length <= consoleHistoryLimit
+        ? _consoleHistory
+        : _consoleHistory.sublist(_consoleHistory.length - consoleHistoryLimit),
+  );
 
   /// All console output, broadcast so UI and future log persistence can both
   /// subscribe without stealing from each other.
@@ -127,12 +127,14 @@ class ServerSupervisor {
 
     // Record the exit whenever it comes. A clean `stop` gives 0; anything
     // else surfaces as crashed with the code preserved for the UI.
-    unawaited(process.exitCode.then((code) {
-      _process = null;
-      _exitCode = code;
-      _setState(code == 0 ? ServerState.stopped : ServerState.crashed);
-      _onLine('--- process exited with code $code ---');
-    }));
+    unawaited(
+      process.exitCode.then((code) {
+        _process = null;
+        _exitCode = code;
+        _setState(code == 0 ? ServerState.stopped : ServerState.crashed);
+        _onLine('--- process exited with code $code ---');
+      }),
+    );
   }
 
   /// Feed one command line to the server's stdin (e.g. `stop`, `say hi`).
@@ -178,9 +180,10 @@ class ServerSupervisor {
   Future<ServerInstance> changeRuntimePin(int jdkMajor) async {
     if (isRunning) {
       throw StateError(
-          'Cannot change the runtime pin while the instance is running — '
-          'stop ${instance.minecraftVersion} first (it is currently running '
-          'on JDK ${instance.jdkMajor}).');
+        'Cannot change the runtime pin while the instance is running — '
+        'stop ${instance.minecraftVersion} first (it is currently running '
+        'on JDK ${instance.jdkMajor}).',
+      );
     }
     await ServerInstance.writeRuntimePin(instance.rootDir, jdkMajor);
     return ServerInstance(
@@ -202,7 +205,10 @@ class ServerSupervisor {
   void _onLine(String line) {
     _consoleHistory.add(line);
     if (_consoleHistory.length > consoleHistoryLimit) {
-      _consoleHistory.removeRange(0, _consoleHistory.length - consoleHistoryLimit);
+      _consoleHistory.removeRange(
+        0,
+        _consoleHistory.length - consoleHistoryLimit,
+      );
     }
     onLine?.call(line);
     if (!_outputController.isClosed) _outputController.add(line);

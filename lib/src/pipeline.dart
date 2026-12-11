@@ -69,7 +69,11 @@ Future<String> acquireComponent({
     final actual = await _sha512OfFile(tempPath);
     if (actual != sha512Hash) {
       await _safeDelete(tempPath);
-      throw ChecksumMismatchException(url: url, expected: sha512Hash, actual: actual);
+      throw ChecksumMismatchException(
+        url: url,
+        expected: sha512Hash,
+        actual: actual,
+      );
     }
 
     // 3. Streamed extraction on a background isolate, mode bits applied as
@@ -144,7 +148,11 @@ Future<String> acquireFile({
     if (actual != sha1Hash) {
       await _safeDelete(tempPath);
       throw ChecksumMismatchException(
-          digestName: 'SHA-1', url: url, expected: sha1Hash, actual: actual);
+        digestName: 'SHA-1',
+        url: url,
+        expected: sha1Hash,
+        actual: actual,
+      );
     }
 
     // Atomic move into place, then the marker records completion.
@@ -271,8 +279,9 @@ Future<void> _downloadWithResume(
     }
     await response.stream.drain<void>().catchError((_) {});
     throw HttpException(
-        'Failed to resume $url: HTTP 416 with Content-Range '
-        '"$contentRange" does not confirm the $existing-byte partial');
+      'Failed to resume $url: HTTP 416 with Content-Range '
+      '"$contentRange" does not confirm the $existing-byte partial',
+    );
   }
 
   if (response.statusCode != 200 && response.statusCode != 206) {
@@ -281,7 +290,9 @@ Future<void> _downloadWithResume(
 
   final totalFromServer = response.contentLength ?? 0;
   // For 206 the content length is the remaining span, not the whole file.
-  final totalBytes = response.statusCode == 206 ? existing + totalFromServer : totalFromServer;
+  final totalBytes = response.statusCode == 206
+      ? existing + totalFromServer
+      : totalFromServer;
 
   final sink = file.openWrite(mode: FileMode.append);
   var downloaded = existing;
@@ -299,7 +310,8 @@ Future<void> _downloadWithResume(
   if (totalBytes > 0 && downloaded < totalBytes) {
     // Truncated body: keep the partial file (resumable) but report failure.
     throw HttpException(
-        'Download truncated for $url: got $downloaded of $totalBytes bytes');
+      'Download truncated for $url: got $downloaded of $totalBytes bytes',
+    );
   }
 }
 
@@ -358,7 +370,10 @@ Future<void> _extractTarGz(String gzPath, String targetDir) {
             final outFile = File(outPath);
             await outFile.create(recursive: true);
 
-            final entryOutput = OutputFileStream(outPath, bufferSize: 1024 * 1024);
+            final entryOutput = OutputFileStream(
+              outPath,
+              bufferSize: 1024 * 1024,
+            );
             try {
               entry.writeContent(entryOutput);
             } finally {
@@ -389,8 +404,11 @@ Future<void> _extractTarGz(String gzPath, String targetDir) {
 /// desktop both expose chmod(2); this avoids a subprocess per tar entry.
 void _chmodSync(String path, int mode) {
   final lib = ffi.DynamicLibrary.process();
-  final chmod = lib.lookupFunction<ffi.Int32 Function(ffi.Pointer<ffi.Uint8>, ffi.Uint32),
-      int Function(ffi.Pointer<ffi.Uint8>, int)>('chmod');
+  final chmod = lib
+      .lookupFunction<
+        ffi.Int32 Function(ffi.Pointer<ffi.Uint8>, ffi.Uint32),
+        int Function(ffi.Pointer<ffi.Uint8>, int)
+      >('chmod');
   final pathPtr = path.toNativeUtf8().cast<ffi.Uint8>();
   try {
     chmod(pathPtr, mode);

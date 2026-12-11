@@ -13,7 +13,8 @@ void main() {
         final idx = dataStr.indexOf('\r\n\r\n');
         if (idx != -1) {
           // Hand-written response: full Content-Length, half the body, then RST
-          final head = 'HTTP/1.1 200 OK\r\n'
+          final head =
+              'HTTP/1.1 200 OK\r\n'
               'Content-Type: application/octet-stream\r\n'
               'Content-Length: ${body.length}\r\n'
               '\r\n';
@@ -25,7 +26,9 @@ void main() {
     });
 
     final client = http.Client();
-    final response = await client.send(http.Request('GET', Uri.parse('http://127.0.0.1:${server.port}/x')));
+    final response = await client.send(
+      http.Request('GET', Uri.parse('http://127.0.0.1:${server.port}/x')),
+    );
     var received = 0;
     Object? error;
     try {
@@ -35,7 +38,9 @@ void main() {
     } catch (e) {
       error = e;
     }
-    print('PROBE received=$received error=$error declared=${response.contentLength}');
+    print(
+      'PROBE received=$received error=$error declared=${response.contentLength}',
+    );
     client.close();
     await server.close();
   });

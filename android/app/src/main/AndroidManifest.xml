@@ -55,6 +55,13 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
+
+            <!-- Foreground service for supervisor (T6) -->
+            <service
+                android:name=".SupervisorService"
+                android:exported="false"
+                android:foregroundServiceType="location"
+                android:process=":supervisor" />
     </application>
 
     <queries>

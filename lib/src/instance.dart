@@ -58,10 +58,13 @@ class ServerInstance {
 
   /// Store this instance's runtime pin ([jdkMajor]) to disk.
   static Future<void> writeRuntimePin(
-      String instanceRootDir, int jdkMajor) async {
+    String instanceRootDir,
+    int jdkMajor,
+  ) async {
     await Directory(instanceRootDir).create(recursive: true);
-    await File('$instanceRootDir/$runtimePinFileName')
-        .writeAsString('$jdkMajor\n', flush: true);
+    await File(
+      '$instanceRootDir/$runtimePinFileName',
+    ).writeAsString('$jdkMajor\n', flush: true);
   }
 
   /// Create the instance directory and accept the Minecraft EULA on the
@@ -130,6 +133,8 @@ class ServerInstance {
   /// 512M default: leaves headroom on low-end devices (and the 1G emulator,
   /// where the 1024M default crashed the JVM with an assembler "Field too
   /// big for insn" internal error before reaching the ready line).
-  List<String> jvmArguments({required String javaBinary, int maxHeapMb = 512}) =>
-      [javaBinary, '-Xmx${maxHeapMb}M', '-jar', 'server.jar', 'nogui'];
+  List<String> jvmArguments({
+    required String javaBinary,
+    int maxHeapMb = 512,
+  }) => [javaBinary, '-Xmx${maxHeapMb}M', '-jar', 'server.jar', 'nogui'];
 }

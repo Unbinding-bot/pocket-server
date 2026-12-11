@@ -57,7 +57,9 @@ class MinecraftVersionCatalog {
   /// Load catalog from assets.
   static Future<MinecraftVersionCatalog> loadFromBundle() async {
     final json = await rootBundle.loadString('assets/catalog.json');
-    return MinecraftVersionCatalog.fromJson(jsonDecode(json) as Map<String, dynamic>);
+    return MinecraftVersionCatalog.fromJson(
+      jsonDecode(json) as Map<String, dynamic>,
+    );
   }
 
   /// Factory to load from a JSON map.
@@ -65,14 +67,20 @@ class MinecraftVersionCatalog {
     final map = json['minecraft_versions'] as Map<String, dynamic>;
     final jars = json['server_jars'] as Map<String, dynamic>?;
     return MinecraftVersionCatalog(
-      map.map((k, v) => MapEntry(
-            MinecraftVersion.parse(k),
-            VersionData.fromJson(v as Map<String, dynamic>),
-          )),
+      map.map(
+        (k, v) => MapEntry(
+          MinecraftVersion.parse(k),
+          VersionData.fromJson(v as Map<String, dynamic>),
+        ),
+      ),
       serverJars: jars == null
           ? const {}
-          : jars.map((k, v) =>
-              MapEntry(MinecraftVersion.parse(k), ServerJarData.fromJson(v as Map<String, dynamic>))),
+          : jars.map(
+              (k, v) => MapEntry(
+                MinecraftVersion.parse(k),
+                ServerJarData.fromJson(v as Map<String, dynamic>),
+              ),
+            ),
     );
   }
 }

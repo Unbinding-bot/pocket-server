@@ -17,7 +17,8 @@ class VersionData extends Equatable {
   final String mirror;
   final String sha512;
 
-  factory VersionData.fromJson(Map<String, dynamic> json) => _$VersionDataFromJson(json);
+  factory VersionData.fromJson(Map<String, dynamic> json) =>
+      _$VersionDataFromJson(json);
   Map<String, dynamic> toJson() => _$VersionDataToJson(this);
 
   @override
@@ -25,7 +26,8 @@ class VersionData extends Equatable {
 }
 
 /// A parsed Minecraft version (major.minor.patch) for comparison.
-class MinecraftVersion extends Equatable implements Comparable<MinecraftVersion> {
+class MinecraftVersion extends Equatable
+    implements Comparable<MinecraftVersion> {
   const MinecraftVersion(this.major, this.minor, [this.patch = 0]);
 
   final int major;

@@ -63,6 +63,7 @@ class FixtureServer {
     }, cancelOnError: true);
     return 'http://127.0.0.1:$port/$path';
   }
+
   /// Serve [fraction] of the body, then abort the connection mid-stream.
   ///
   /// The body is delivered through a stream that errors after [fraction] of
@@ -72,7 +73,11 @@ class FixtureServer {
   ///
   /// This implementation emits chunks and then errors to simulate
   /// a network drop.
-  String serveTruncated(String path, List<int> body, {required double fraction}) {
+  String serveTruncated(
+    String path,
+    List<int> body, {
+    required double fraction,
+  }) {
     _server!.listen((req) async {
       requests.add(req);
       final cut = (body.length * fraction).toInt();
