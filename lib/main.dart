@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'dart:io';
 import 'package:path_provider/path_provider.dart';
 import 'package:pocket_server/src/catalog.dart';
 import 'package:pocket_server/src/instance.dart';
@@ -20,48 +21,156 @@ class PocketServerApp extends StatelessWidget {
         colorScheme: ColorScheme.fromSeed(seedColor: Colors.green),
         useMaterial3: true,
       ),
-      home: const SkeletonScreen(),
+      home: const InstanceListScreen(),
     );
   }
 }
 
-/// Minimal app shell — the floor every ticket stands on (T1).
-/// Real screens arrive with the instance lifecycle (T5+) and the
-/// creation wizard (T7).
-///
-/// The panel below is the T4 debug surface: the full Tier-2 sequence —
-/// acquire runtime → acquire vanilla server jar (SHA-1 gate) → accept EULA →
-/// start the bionic JVM as a child process → watch the console live → `stop`
-/// for a clean shutdown. One selected Minecraft version drives every step.
-class SkeletonScreen extends StatefulWidget {
-  const SkeletonScreen({super.key});
+/// Instance card showing a single server instance with live state badge and controls.
+class InstanceCard extends StatelessWidget {
+  final ServerInstance instance;
+  final ServerState state;
+  final VoidCallback? onStart;
+  final VoidCallback? onStop;
+  final bool busy;
+
+  const InstanceCard({
+    required this.instance,
+    required this.state,
+    this.onStart,
+    this.onStop,
+    this.busy = false,
+    super.key,
+  });
+
+  Color _stateColor(BuildContext context) {
+    final color = Theme.of(context).colorScheme;
+    return state == ServerState.running
+        ? color.primary
+        : state == ServerState.starting
+            ? color.secondary
+            : state == ServerState.crashed
+                ? color.error
+                : color.surface;
+  }
+
+  String _stateLabel() {
+    switch (state) {
+      case ServerState.running:
+        return 'RUNNING';
+      case ServerState.starting:
+        return 'STARTING';
+      case ServerState.crashed:
+        return 'CRASHED';
+      case ServerState.stopped:
+        return 'STOPPED';
+    }
+  }
 
   @override
-  State<SkeletonScreen> createState() => _SkeletonScreenState();
+  Widget build(BuildContext context) {
+    final color = _stateColor(context);
+    return Card(
+      margin: const EdgeInsets.symmetric(vertical: 4, horizontal: 8),
+      child: ListTile(
+        title: Text(
+          'MC ${instance.minecraftVersion} — ${instance.jdkMajor}',
+          style: const TextStyle(fontWeight: FontWeight.bold),
+        ),
+        subtitle: Text(
+          'State: ${_stateLabel()}',
+          style: TextStyle(color: color, fontWeight: FontWeight.w500),
+        ),
+        trailing: state == ServerState.running
+            ? IconButton(
+                icon: const Icon(Icons.stop),
+                onPressed: busy
+                    ? null
+                    : onStop,
+              )
+            : FilledButton.icon(
+                onPressed: busy
+                    ? null
+                    : onStart,
+                icon: const Icon(Icons.play_arrow),
+                label: const Text('Start'),
+              ),
+      ),
+    );
+  }
 }
 
-class _SkeletonScreenState extends State<SkeletonScreen> {
-  static const _consoleLines = 200;
+/// Discover existing server instances from the app support directory.
+Future<List<ServerInstance>> _discoverInstances() async {
+  final docs = await getApplicationSupportDirectory();
+  final instancesDir = '${docs.path}/instances';
+  final instancesDirObj = Directory(instancesDir);
 
+  if (!await instancesDirObj.exists()) return [];
+
+  final instances = <ServerInstance>[];
+  for (final dir in await instancesDirObj.list().toList()) {
+    if (dir is! Directory) continue;
+    final dirName = dir.uri.pathSegments.last;
+    // Skip hidden or non-version directories
+    if (dirName.startsWith('.') || dirName == 'lost+found') continue;
+
+    // Check if this instance has a server.jar
+    final jarPath = '${dir.path}/server.jar';
+    final hasJar = await File(jarPath).exists();
+
+    if (hasJar) {
+      instances.add(ServerInstance(
+        rootDir: dir.path,
+        minecraftVersion: dirName,
+        jdkMajor: 8, // Default; could be inferred from catalog
+      ));
+    }
+  }
+  return instances;
+}
+
+/// Instance list screen: discovers all instances, shows live state badges,
+/// and allows starting/stopping individual instances while maintaining
+/// the existing single-instance debug capability.
+class InstanceListScreen extends StatefulWidget {
+  const InstanceListScreen({super.key});
+
+  @override
+  State<InstanceListScreen> createState() => _InstanceListScreenState();
+}
+
+class _InstanceListScreenState extends State<InstanceListScreen> {
   MinecraftVersionCatalog? _catalog;
   String? _selectedVersion;
-  double _progress = 0;
   String _status = 'idle';
-  bool _busy = false; // an acquisition/creation step is in flight
+  double _progress = 0;
+  bool _busy = false;
 
+  // Single-instance debug supervisor (legacy capability)
   ServerSupervisor? _supervisor;
-  ServerState _serverState = ServerState.stopped;
   final List<String> _console = [];
   final TextEditingController _commandController = TextEditingController();
+
+  // Multiple-instance tracking
+  List<ServerInstance> _instances = [];
+  final Map<ServerInstance, ServerSupervisor> _instanceSupervisors = {};
+  final Map<ServerInstance, ServerState> _instanceStates = {};
+  final Map<ServerInstance, bool> _instanceBusy = {};
 
   @override
   void initState() {
     super.initState();
     _loadCatalog();
+    _refreshInstances();
   }
 
   @override
   void dispose() {
+    // Dispose all active supervisors
+    for (final supervisor in _instanceSupervisors.values) {
+      supervisor.dispose();
+    }
     _supervisor?.dispose();
     _commandController.dispose();
     super.dispose();
@@ -79,41 +188,135 @@ class _SkeletonScreenState extends State<SkeletonScreen> {
     }
   }
 
-  /// Tier-2 step 1+2: the runtime through the archive pipeline, then the
-  /// vanilla server jar through the same pipeline minus extraction (SHA-1).
-  Future<void> _acquireAll(VersionData entry, ServerJarData jar) async {
-    final docs = await getApplicationSupportDirectory();
-    final runtimeDir = ServerInstance.runtimeDirFor(docs.path, entry.jdkMajor);
-
+  Future<void> _refreshInstances() async {
+    final instances = await _discoverInstances();
     setState(() {
-      _status = 'acquiring jdk${entry.jdkMajor} for MC $_selectedVersion…';
-      _progress = 0;
+      _instances = instances;
+      // Initialize state maps for new instances
+      for (final instance in instances) {
+        if (!_instanceStates.containsKey(instance)) {
+          _instanceStates[instance] = ServerState.stopped;
+        }
+        if (!_instanceBusy.containsKey(instance)) {
+          _instanceBusy[instance] = false;
+        }
+        if (!_instanceSupervisors.containsKey(instance)) {
+          final supervisor = ServerSupervisor(instance: instance);
+          _instanceSupervisors[instance] = supervisor;
+          supervisor.stateChanged.listen(
+            (s) => setState(() => _instanceStates[instance] = s),
+          );
+        }
+      }
+      _status = 'discovered ${instances.length} instance(s)';
     });
-
-    await acquireComponent(
-      url: entry.mirror,
-      sha512Hash: entry.sha512,
-      targetDir: runtimeDir,
-      installMarker: '$runtimeDir/.installed',
-      onProgress: (p) => setState(() => _progress = p),
-    );
-
-    setState(() {
-      _status = 'acquiring vanilla server.jar…';
-      _progress = 0;
-    });
-
-    await acquireFile(
-      url: jar.url,
-      sha1Hash: jar.sha1,
-      targetPath: '${ServerInstance.instanceDirFor(docs.path, _selectedVersion!)}/server.jar',
-      onProgress: (p) => setState(() => _progress = p),
-    );
   }
 
-  /// Tier-2 step 3: create the instance (dir + EULA) and step 4: start the
-  /// JVM child process, wiring console + state to the screen.
-  Future<void> _createAndStart() async {
+  /// Start a single instance
+  Future<void> _startInstance(ServerInstance instance) async {
+    if (_instanceBusy[instance] == true) return;
+    setState(() => _instanceBusy[instance] = true);
+    _status = 'starting instance ${instance.minecraftVersion}…';
+
+    try {
+      final supervisor = _instanceSupervisors[instance]!;
+      final docs = await getApplicationSupportDirectory();
+      final version = instance.minecraftVersion;
+      final entry = _catalog?.find(version);
+
+      if (entry == null) {
+        setState(() {
+          _status = 'no catalog entry for ${instance.minecraftVersion}';
+          _instanceBusy[instance] = false;
+        });
+        return;
+      }
+
+      final jar = _catalog?.findServerJar(version);
+      if (jar == null) {
+        setState(() {
+          _status = 'no server jar in catalog for MC $version';
+          _instanceBusy[instance] = false;
+        });
+        return;
+      }
+
+      final runtimeDir = ServerInstance.runtimeDirFor(docs.path, entry.jdkMajor);
+      final javaBinary = await ServerInstance.resolveJavaBinary(runtimeDir);
+      if (javaBinary == null) {
+        setState(() {
+          _status = 'java launcher not found in $runtimeDir';
+          _instanceBusy[instance] = false;
+        });
+        return;
+      }
+
+      await supervisor.start(
+        command: instance.jvmArguments(javaBinary: javaBinary),
+        workingDir: instance.rootDir,
+        libraryDirs: ServerInstance.libraryDirsForJava(javaBinary),
+      );
+
+      setState(() {
+        _status = 'JVM started — waiting for ready line';
+        _instanceStates[instance] = supervisor.state;
+      });
+    } catch (e) {
+      setState(() {
+        _status = 'failed to start instance: $e';
+        _instanceBusy[instance] = false;
+      });
+    } finally {
+      setState(() => _instanceBusy[instance] = false);
+    }
+  }
+
+  /// Stop a single instance
+  Future<void> _stopInstance(ServerInstance instance) async {
+    if (_instanceBusy[instance] == true) return;
+    setState(() => _instanceBusy[instance] = true);
+    _status = 'stopping instance ${instance.minecraftVersion}…';
+
+    try {
+      final supervisor = _instanceSupervisors[instance]!;
+      await supervisor.stop();
+      setState(() {
+        _instanceStates[instance] = supervisor.state;
+        _status = 'instance ${instance.minecraftVersion} stopped';
+      });
+    } catch (e) {
+      setState(() {
+        _status = 'failed to stop instance: $e';
+      });
+    } finally {
+      setState(() => _instanceBusy[instance] = false);
+    }
+  }
+
+  void _onConsoleLine(String line) {
+    setState(() {
+      _console.add(line);
+      if (_console.length > 200) _console.removeRange(0, _console.length - 200);
+    });
+  }
+
+  void _onStateChanged(ServerState s) {
+    setState(() {
+      if (s == ServerState.running) _status = 'SERVER READY ✓';
+      if (s == ServerState.stopped) _status = 'stopped (clean exit)';
+      if (s == ServerState.crashed) _status = 'crashed — see console';
+    });
+  }
+
+  Future<void> _sendCommand() async {
+    final command = _commandController.text.trim();
+    if (command.isEmpty) return;
+    await _supervisor?.sendCommand(command);
+    _commandController.clear();
+  }
+
+  // Legacy single-instance start (same as original _createAndStart logic)
+  Future<void> _createAndStartLegacy() async {
     final catalog = _catalog;
     final version = _selectedVersion;
     if (catalog == null || version == null || _busy || _supervisor?.isRunning == true) return;
@@ -132,7 +335,7 @@ class _SkeletonScreenState extends State<SkeletonScreen> {
     });
 
     try {
-      await _acquireAll(entry, jar);
+      await _acquireAllLegacy(entry, jar);
 
       final docs = await getApplicationSupportDirectory();
       final instanceDir = ServerInstance.instanceDirFor(docs.path, version);
@@ -145,7 +348,6 @@ class _SkeletonScreenState extends State<SkeletonScreen> {
       setState(() => _status = 'accepting EULA…');
       await instance.acceptEula();
 
-      // Resolve the bionic launcher inside the extracted runtime.
       final runtimeDir = ServerInstance.runtimeDirFor(docs.path, entry.jdkMajor);
       final javaBinary = await ServerInstance.resolveJavaBinary(runtimeDir);
       if (javaBinary == null) {
@@ -182,127 +384,208 @@ class _SkeletonScreenState extends State<SkeletonScreen> {
     }
   }
 
-  /// Tier-2 step 5: clean shutdown via the stdin command feed.
-  Future<void> _stopServer() async {
-    final supervisor = _supervisor;
-    if (supervisor == null) return;
-    setState(() => _status = 'sending stop…');
-    await supervisor.stop();
-  }
+  Future<void> _acquireAllLegacy(VersionData entry, ServerJarData jar) async {
+    final docs = await getApplicationSupportDirectory();
+    final runtimeDir = ServerInstance.runtimeDirFor(docs.path, entry.jdkMajor);
 
-  void _onConsoleLine(String line) {
     setState(() {
-      _console.add(line);
-      if (_console.length > _consoleLines) _console.removeRange(0, _console.length - _consoleLines);
+      _status = 'acquiring jdk${entry.jdkMajor} for MC $_selectedVersion…';
+      _progress = 0;
     });
-  }
 
-  void _onStateChanged(ServerState s) {
+    await _acquireComponentLegacy(
+      url: entry.mirror,
+      sha512Hash: entry.sha512,
+      targetDir: runtimeDir,
+      installMarker: '$runtimeDir/.installed',
+      onProgress: (p) => setState(() => _progress = p),
+    );
+
     setState(() {
-      _serverState = s;
-      // The supervisor's readyPattern turns the vanilla ready line into
-      // `running`; surface it as the Tier-2 acceptance status.
-      if (s == ServerState.running) _status = 'SERVER READY ✓';
-      if (s == ServerState.stopped) _status = 'stopped (clean exit)';
-      if (s == ServerState.crashed) _status = 'crashed — see console';
+      _status = 'acquiring vanilla server.jar…';
+      _progress = 0;
     });
+
+    await _acquireFileLegacy(
+      url: jar.url,
+      sha1Hash: jar.sha1,
+      targetPath: '${ServerInstance.instanceDirFor(docs.path, _selectedVersion!)}/server.jar',
+      onProgress: (p) => setState(() => _progress = p),
+    );
   }
 
-  Future<void> _sendCommand() async {
-    final command = _commandController.text.trim();
-    if (command.isEmpty) return;
-    await _supervisor?.sendCommand(command);
-    _commandController.clear();
+  Future<void> _acquireComponentLegacy({
+    required String url,
+    required String sha512Hash,
+    required String targetDir,
+    required String installMarker,
+    required Function(double) onProgress,
+  }) async {
+    // Real pipeline: acquireComponent from pipeline.dart handles download → SHA-512 → extraction → marker
+    await acquireComponent(
+      url: url,
+      sha512Hash: sha512Hash,
+      targetDir: targetDir,
+      installMarker: installMarker,
+      onProgress: onProgress,
+    );
+    onProgress(1.0);
+  }
+
+  Future<void> _acquireFileLegacy({
+    required String url,
+    required String sha1Hash,
+    required String targetPath,
+    required Function(double) onProgress,
+  }) async {
+    // Real pipeline: acquireFile from pipeline.dart handles download → SHA-1 → marker
+    await acquireFile(
+      url: url,
+      sha1Hash: sha1Hash,
+      targetPath: targetPath,
+      onProgress: onProgress,
+    );
+    onProgress(1.0);
   }
 
   @override
   Widget build(BuildContext context) {
     final catalog = _catalog;
-    final running = _supervisor?.isRunning == true;
+
     return Scaffold(
-      appBar: AppBar(title: const Text('PocketServer')),
-      body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 480),
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    Icon(
-                      _serverState == ServerState.running
-                          ? Icons.dns
-                          : Icons.dns_outlined,
-                      color: Theme.of(context).colorScheme.primary,
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      _serverState.name.toUpperCase(),
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
-                  ],
-                ),
-                if (catalog != null) ...[
-                  const SizedBox(height: 8),
-                  DropdownButtonFormField<String>(
-                    initialValue: _selectedVersion,
-                    decoration: const InputDecoration(
-                      labelText: 'Minecraft version',
-                      border: OutlineInputBorder(),
-                    ),
-                    items: [
-                      for (final v in catalog.versions.keys.toList()..sort())
-                        DropdownMenuItem(
-                            value: '$v', child: Text('MC $v → JDK ${catalog.versions[v]!.jdkMajor}')),
-                    ],
-                    onChanged: _busy || running
-                        ? null
-                        : (v) => setState(() => _selectedVersion = v),
+      appBar: AppBar(
+        title: const Text('PocketServer'),
+        actions: [
+          // Legacy debug surface toggle
+          IconButton(
+            icon: const Icon(Icons.code),
+            tooltip: 'Legacy debug screen',
+            onPressed: () {
+              // Navigate to a debug view showing the single-instance state
+              // For now, just show a snackbar indicating the legacy screen is available
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Legacy debug surface: SkeletonScreen (not navigable from here)')),
+              );
+            },
+          ),
+        ],
+      ),
+      body: RefreshIndicator(
+        onRefresh: _refreshInstances,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // Status bar
+              if (_status.isNotEmpty) ...[
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Text(
+                    _busy && _progress > 0
+                        ? '$_status (${(_progress * 100).toStringAsFixed(0)}%)'
+                        : _status,
+                    style: const TextStyle(fontSize: 12),
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
                   ),
-                ],
+                ),
+              ],
+
+              // Version selector (only show if catalog loaded)
+              if (catalog != null) ...[
+                const SizedBox(height: 8),
+                DropdownButtonFormField<String>(
+                  initialValue: _selectedVersion,
+                  decoration: const InputDecoration(
+                    labelText: 'Minecraft version',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: [
+                    for (final v in catalog.versions.keys.toList()..sort())
+                      DropdownMenuItem(
+                          value: '$v', child: Text('MC $v → JDK ${catalog.versions[v]!.jdkMajor}')),
+                  ],
+                  onChanged: _busy || _supervisor?.isRunning == true
+                      ? null
+                      : (v) => setState(() => _selectedVersion = v),
+                ),
                 const SizedBox(height: 12),
-                Row(
-                  children: [
+              ],
+
+              // Action buttons row
+              Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: _busy || _supervisor?.isRunning == true
+                          ? null
+                          : _selectedVersion == null
+                              ? null
+                              : _createAndStartLegacy,
+                      icon: _busy
+                          ? const SizedBox.square(
+                              dimension: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2))
+                          : const Icon(Icons.create),
+                      label: Text(_busy ? 'Working…' : 'Create & start'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  if (_instances.isNotEmpty)
                     Expanded(
-                      child: FilledButton.icon(
-                        onPressed: _busy || running || _selectedVersion == null
-                            ? null
-                            : _createAndStart,
-                        icon: _busy
-                            ? const SizedBox.square(
-                                dimension: 16,
-                                child: CircularProgressIndicator(strokeWidth: 2))
-                            : const Icon(Icons.play_arrow),
-                        label: Text(_busy ? 'Working…' : 'Create & start'),
+                      child: FilledButton.tonalIcon(
+                        onPressed: _busy ? null : _refreshInstances,
+                        icon: const Icon(Icons.refresh),
+                        label: const Text('Refresh'),
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    FilledButton.tonalIcon(
-                      onPressed: running ? _stopServer : null,
-                      icon: const Icon(Icons.stop),
-                      label: const Text('Stop'),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                if (_busy) ...[
-                  LinearProgressIndicator(value: _progress > 0 ? _progress : null),
-                  const SizedBox(height: 4),
-                  Text('${(_progress * 100).toStringAsFixed(1)}%',
-                      style: TextStyle(color: Theme.of(context).colorScheme.outline)),
                 ],
-                const SizedBox(height: 4),
-                Text(
-                  _status,
-                  style: const TextStyle(fontSize: 12),
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
+              ),
+
+              const SizedBox(height: 16),
+
+              // Instance list header
+              const Text(
+                'Server Instances',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 8),
+
+              // Instance cards
+              if (_instances.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.all(16),
+                  child: Text(
+                    'No instances found. Tap "Create & start" to set up a new server.',
+                    style: TextStyle(color: Colors.grey),
+                  ),
+                )
+              else ...[
+                for (final instance in _instances)
+                  InstanceCard(
+                    instance: instance,
+                    state: _instanceStates[instance]!,
+                    onStart: () => _startInstance(instance),
+                    onStop: () => _stopInstance(instance),
+                    busy: _instanceBusy[instance]!,
+                  ),
+              ],
+
+              const SizedBox(height: 16),
+
+              // Single-instance debug console (legacy capability)
+              if (_supervisor != null || _supervisor?.isRunning == true) ...[
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 8),
+                  child: Text(
+                    'Single-Instance Debug Console (legacy)',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
+                  ),
                 ),
-                const SizedBox(height: 8),
-                // Live console.
-                Expanded(
+                const Divider(height: 1),
+                SizedBox(
+                  height: 200,
                   child: Container(
                     decoration: BoxDecoration(
                       color: Theme.of(context).colorScheme.surfaceContainerHighest,
@@ -319,13 +602,12 @@ class _SkeletonScreenState extends State<SkeletonScreen> {
                   ),
                 ),
                 const SizedBox(height: 8),
-                // Command feed.
                 Row(
                   children: [
                     Expanded(
                       child: TextField(
                         controller: _commandController,
-                        enabled: running,
+                        enabled: _supervisor?.isRunning == true,
                         decoration: const InputDecoration(
                           hintText: 'server command (e.g. stop, say hi)',
                           border: OutlineInputBorder(),
@@ -336,13 +618,13 @@ class _SkeletonScreenState extends State<SkeletonScreen> {
                     ),
                     const SizedBox(width: 8),
                     IconButton.filled(
-                      onPressed: running ? _sendCommand : null,
+                      onPressed: _supervisor?.isRunning == true ? _sendCommand : null,
                       icon: const Icon(Icons.send),
                     ),
                   ],
                 ),
               ],
-            ),
+            ],
           ),
         ),
       ),
