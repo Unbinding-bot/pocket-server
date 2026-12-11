@@ -5,13 +5,11 @@ import 'package:pocket_server/src/model/minecraft_version.dart';
 /// 4-step wizard for creating a new server instance (v1: MC version → runtime →
 /// vanilla only → EULA).
 class ServerCreationWizard extends StatefulWidget {
-  final BuildContext context;
   final MinecraftVersionCatalog catalog;
   final String selectedVersion;
-  final VoidCallback onVersionAccepted;
+  final ValueChanged<String> onVersionAccepted;
 
   const ServerCreationWizard({
-    required this.context,
     required this.catalog,
     required this.selectedVersion,
     required this.onVersionAccepted,
@@ -25,11 +23,22 @@ class ServerCreationWizard extends StatefulWidget {
 class _ServerCreationWizardState extends State<ServerCreationWizard> {
   int _step = 0;
 
+  /// Version selected in step 0 dropdown (seeded from widget, allows internal changes).
+  String _chosenVersion;
+
   /// Current version entry from catalog.
-  VersionData get _entry => widget.catalog.find(widget.selectedVersion);
+  VersionData get _entry => widget.catalog.find(_chosenVersion);
 
   /// EULA acceptance state.
   bool _acceptedEula = false;
+
+  _ServerCreationWizardState() : _chosenVersion = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _chosenVersion = widget.selectedVersion;
+  }
 
   void _nextStep() {
     if (_step < 3) {
@@ -45,8 +54,8 @@ class _ServerCreationWizardState extends State<ServerCreationWizard> {
 
   void _finish() {
     if (_acceptedEula) {
-      Navigator.of(widget.context).pop();
-      widget.onVersionAccepted();
+      Navigator.of(context).pop();
+      widget.onVersionAccepted(_chosenVersion);
     }
   }
 
@@ -92,8 +101,10 @@ class _ServerCreationWizardState extends State<ServerCreationWizard> {
                   duration: const Duration(milliseconds: 300),
                   transitionBuilder: (child, animation) =>
                       FadeTransition(opacity: animation, child: child),
-                  key: ValueKey(_step),
-                  child: _buildStepContent(),
+                  child: KeyedSubtree(
+                    key: ValueKey(_step),
+                    child: _buildStepContent(),
+                  ),
                 ),
               ),
             ),
@@ -101,6 +112,7 @@ class _ServerCreationWizardState extends State<ServerCreationWizard> {
         ),
       ),
       actions: [
+        TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Close')),
         if (_step > 0)
           TextButton(onPressed: _prevStep, child: const Text('Back')),
         _step < 3
@@ -141,7 +153,7 @@ class _ServerCreationWizardState extends State<ServerCreationWizard> {
         ),
         const SizedBox(height: 12),
         DropdownButtonFormField<String>(
-          initialValue: widget.selectedVersion,
+          initialValue: _chosenVersion,
           decoration: const InputDecoration(
             labelText: 'Minecraft version',
             border: OutlineInputBorder(),
@@ -153,17 +165,17 @@ class _ServerCreationWizardState extends State<ServerCreationWizard> {
               child: Text('MC $v (JDK ${entry.jdkMajor})'),
             );
           }).toList(),
-          onChanged: (v) {
+  onChanged: (v) {
             if (v != null) {
               setState(() {
-                // The parent _selectedVersion is already set; this just confirms
+                _chosenVersion = v;
               });
             }
           },
         ),
         const SizedBox(height: 8),
         Text(
-          'Selected: MC ${widget.selectedVersion} (JDK ${_entry.jdkMajor})',
+          'Selected: MC $_chosenVersion (JDK ${_entry.jdkMajor})',
           style: const TextStyle(fontWeight: FontWeight.w500),
         ),
       ],
@@ -185,7 +197,7 @@ class _ServerCreationWizardState extends State<ServerCreationWizard> {
             leading: const Icon(Icons.memory, color: Colors.green),
             title: Text('JDK ${_entry.jdkMajor}'),
             subtitle: Text(
-              'Recommended for MC ${widget.selectedVersion}',
+              'Recommended for MC $_chosenVersion',
               style: TextStyle(color: Colors.grey[600]),
             ),
           ),

@@ -517,20 +517,18 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
       context: context,
       barrierDismissible: false,
       builder: (context) => ServerCreationWizard(
-        context: context,
         catalog: catalog,
         selectedVersion: selectedVersion,
-        onVersionAccepted: () => _createAndStart(),
+        onVersionAccepted: (version) => _createAndStart(version),
       ),
     );
   }
 
   /// Create a brand-new instance (Tier-2 acquisition + EULA) and start it
   /// through the foreground service (T6).
-  Future<void> _createAndStart() async {
+  Future<void> _createAndStart(String version) async {
     final catalog = _catalog;
-    final version = _selectedVersion;
-    if (catalog == null || version == null || _busy) return;
+    if (catalog == null || _busy) return;
 
     final entry = catalog.find(version);
     final jar = catalog.findServerJar(version);
@@ -773,7 +771,7 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
                 const Padding(
                   padding: EdgeInsets.all(16),
                   child: Text(
-                    'No instances found. Tap "Create & start" to set up a new server.',
+                    'No instances found. Tap "Create Wizard" to set up a new server.',
                     style: TextStyle(color: Colors.grey),
                   ),
                 )

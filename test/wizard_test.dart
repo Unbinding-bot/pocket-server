@@ -59,10 +59,9 @@ void main() {
                   context: context,
                   barrierDismissible: false,
                   builder: (context) => ServerCreationWizard(
-                    context: context,
                     catalog: catalog,
                     selectedVersion: selectedVersion,
-                    onVersionAccepted: () {},
+                    onVersionAccepted: (_) {},
                   ),
                 );
               },
@@ -95,10 +94,9 @@ void main() {
                   context: context,
                   barrierDismissible: false,
                   builder: (context) => ServerCreationWizard(
-                    context: context,
                     catalog: catalog,
                     selectedVersion: selectedVersion,
-                    onVersionAccepted: () {},
+                    onVersionAccepted: (_) {},
                   ),
                 );
               },
@@ -145,10 +143,9 @@ void main() {
                   context: context,
                   barrierDismissible: false,
                   builder: (context) => ServerCreationWizard(
-                    context: context,
                     catalog: catalog,
                     selectedVersion: selectedVersion,
-                    onVersionAccepted: () {},
+                    onVersionAccepted: (_) {},
                   ),
                 );
               },
@@ -184,10 +181,9 @@ void main() {
                   context: context,
                   barrierDismissible: false,
                   builder: (context) => ServerCreationWizard(
-                    context: context,
                     catalog: catalog,
                     selectedVersion: selectedVersion,
-                    onVersionAccepted: () {},
+                    onVersionAccepted: (_) {},
                   ),
                 );
               },
@@ -223,10 +219,9 @@ void main() {
                   context: context,
                   barrierDismissible: false,
                   builder: (context) => ServerCreationWizard(
-                    context: context,
                     catalog: catalog,
                     selectedVersion: selectedVersion,
-                    onVersionAccepted: () {},
+                    onVersionAccepted: (_) {},
                   ),
                 );
               },
@@ -261,10 +256,9 @@ void main() {
                   context: context,
                   barrierDismissible: false,
                   builder: (context) => ServerCreationWizard(
-                    context: context,
                     catalog: catalog,
                     selectedVersion: selectedVersion,
-                    onVersionAccepted: () {},
+                    onVersionAccepted: (_) {},
                   ),
                 );
               },
@@ -306,6 +300,7 @@ void main() {
     });
 
     testWidgets('clicking Create Server calls onVersionAccepted callback', (tester) async {
+      var accepted = false;
       await tester.pumpWidget(
         MaterialApp(
           home: Builder(
@@ -315,10 +310,11 @@ void main() {
                   context: context,
                   barrierDismissible: false,
                   builder: (context) => ServerCreationWizard(
-                    context: context,
                     catalog: catalog,
                     selectedVersion: selectedVersion,
-                    onVersionAccepted: () {},
+                    onVersionAccepted: (v) {
+                      accepted = true;
+                    },
                   ),
                 );
               },
@@ -350,9 +346,11 @@ void main() {
 
       // Dialog should close
       expect(find.text('Step 1: Choose Minecraft Version'), findsNothing);
+      // Callback was invoked with the chosen version
+      expect(accepted, isTrue);
     });
 
-    testWidgets('wizard is dismissible via barrier tap when on step 0', (tester) async {
+    testWidgets('wizard is dismissible via Close button', (tester) async {
       await tester.pumpWidget(
         MaterialApp(
           home: Builder(
@@ -362,10 +360,9 @@ void main() {
                   context: context,
                   barrierDismissible: false,
                   builder: (context) => ServerCreationWizard(
-                    context: context,
                     catalog: catalog,
                     selectedVersion: selectedVersion,
-                    onVersionAccepted: () {},
+                    onVersionAccepted: (_) {},
                   ),
                 );
               },
@@ -378,9 +375,13 @@ void main() {
       await tester.tap(find.text('Show Wizard'));
       await tester.pumpAndSettle();
 
-      // On step 0, barrier dismiss is allowed — tapping the wizard surface
-      // itself must not close the dialog (only the Close action would).
+      // On step 0, barrier dismiss is not allowed; only Close action dismisses.
       expect(find.text('Step 1: Choose Minecraft Version'), findsOneWidget);
+
+      // Close button dismisses the dialog
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      expect(find.text('Step 1: Choose Minecraft Version'), findsNothing);
     });
 
     testWidgets('progress indicator shows correct percentage per step', (tester) async {
@@ -393,10 +394,9 @@ void main() {
                   context: context,
                   barrierDismissible: false,
                   builder: (context) => ServerCreationWizard(
-                    context: context,
                     catalog: catalog,
                     selectedVersion: selectedVersion,
-                    onVersionAccepted: () {},
+                    onVersionAccepted: (_) {},
                   ),
                 );
               },
@@ -422,17 +422,17 @@ void main() {
 
       // Step 1: 50%
       await tester.tap(find.text('Next'));
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(getProgress(), closeTo(0.50, 0.01));
 
       // Step 2: 75%
       await tester.tap(find.text('Next'));
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(getProgress(), closeTo(0.75, 0.01));
 
       // Step 3: 100%
       await tester.tap(find.text('Next'));
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(getProgress(), closeTo(1.0, 0.01));
     });
   });

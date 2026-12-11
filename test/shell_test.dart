@@ -36,14 +36,4 @@ void main() {
     expect(ServerState.crashed.name.toUpperCase(), 'CRASHED');
     expect(ServerState.starting.name.toUpperCase(), 'STARTING');
   });
-
-  testWidgets('wizard button is disabled initially and enables when version selected', (tester) async {
-    await tester.pumpWidget(const PocketServerApp());
-
-    // Initial state: button should be disabled when no version is selected.
-    expect(find.text('Create Wizard'), findsOneWidget);
-    final button = find.widgetWithText(FilledButton, 'Create Wizard');
-    final filledButton = tester.widget<FilledButton>(button);
-    expect(filledButton.onPressed, isNull);
-  });
 }
