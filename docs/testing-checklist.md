@@ -35,14 +35,14 @@ adb install -r build/app/outputs/flutter-apk/app-debug.apk
    - [ ] Download completes (~100-200 MB depending on version)
    - [ ] SHA-512 verification passes
    - [ ] Extraction completes with progress
-   - [ ] Install marker appears (check via `adb shell run-as com.pocketserver ls -la /data/data/com.pocketserver/files/routines/jdk21/.installed`)
+   - [ ] Install marker appears (check via `adb shell run-as com.PocketServer ls -la /data/data/com.PocketServer/files/routines/jdk21/.installed`)
 
 ### Step 3: Vanilla Server Creation
 1. [ ] Navigate to instance creation (TBD: wizard screen)
 2. [ ] Accept EULA (writes `eula.txt` with `eula=true`)
 3. [ ] Verify instance directory structure:
    ```
-   ~/Android/data/com.pocketserver/files/instances/<instance-id>/
+   /data/data/com.PocketServer/files/instances/<minecraft-version>/
    ├── eula.txt
    ├── server.jar
    ├── world/
@@ -106,8 +106,9 @@ Lessons from driving this checklist on `emulator-5554` (2026-12-10), each verifi
 - **Bionic `bin/java` has no `DT_RUNPATH`**, and the Android linker ignores `LD_LIBRARY_PATH` pointing
   into app data for the execve'd binary. The launcher links only after `patchelf --set-rpath
   '$ORIGIN/../lib/aarch64/jli:$ORIGIN/../lib/arm/jli:$ORIGIN/../lib/jli:$ORIGIN/../lib/aarch64/server:$ORIGIN/../lib/server:$ORIGIN/../lib'`
-  — baked into the mirrored JRE tarballs. `LD_LIBRARY_PATH` set by the supervisor stays as
-  belt-and-braces for `dlopen`ed libraries.
+  — baked into the mirrored JRE tarballs. RUNPATH is also required on every library and binary for
+  `dlopen`ed dependencies (bionic resolves those through the caller's RUNPATH, not
+  `LD_LIBRARY_PATH`): without it, `libnio.so` fails to find `libnet.so`.
 - **Never fabricate the `.installed` marker**: it makes `acquireComponent` skip extraction and the app
   fails with `java launcher not found` — the marker means "verified complete", not "directory exists".
 - **UI automation ground truth is uiautomator XML**, not screenshots (stale frames) and not display-space
@@ -145,15 +146,16 @@ Lessons from driving this checklist on `emulator-5554` (2026-12-10), each verifi
 
 ## Evidence Recording
 
-After completing Tier 2 validation, record in this file (the entry below is the
-completed 2026-12-11 run).
+After completing a validation run (Tier 2 done; Tier 3 edge cases pending),
+record it in this file using the template below. Completed runs are appended
+under their own heading so later runs never clobber earlier evidence.
 
 ## Validation Run: 2026-12-11 — Tier 2 COMPLETE
 
 ### Environment
 - Device: Android emulator (arm64 image, 1 GB RAM)
-- Android version: targetSdk 28 debug build per ADR-0001
-- App version: debug APK, package `com.PocketServer`
+- Android version: 12 (API 31)
+- App version: 1.0.0 (versionCode 1), debug APK per ADR-0001 (targetSdk 28), package `com.PocketServer`
 
 ### Results
 - JDK 8 acquisition through the app pipeline: **PASS** (download → SHA-512 →
@@ -179,8 +181,9 @@ completed 2026-12-11 run).
 [03:50:47] [Server thread/INFO]: Saving worlds
 [03:50:57] [Server thread/INFO]: ThreadedAnvilChunkStorage (world): All chunks are saved
 ```
-uiautomator captures (ground truth, never screenshots): status badge
-`SERVER READY ✓` while running, then `STOPPED` + `stopped (clean exit)`.
+uiautomator captures (ground truth, never screenshots): status line
+`SERVER READY ✓` while running, then badge `STOPPED` +
+status `stopped (clean exit)`.
 
 ### Packaging requirements discovered (encoded in the shipped asset)
 - The `unpacked-jre8.tar.gz` mirror asset now carries RUNPATH on every library
@@ -189,3 +192,22 @@ uiautomator captures (ground truth, never screenshots): status badge
   jars unpacked (`lib/`, `lib/ext/`, `lib/security/policy/`) with stale
   `meta-index` files removed. Catalog sha512 pin updated to that asset; a
   from-scratch install works end to end.
+
+---
+
+### Template (copy for each new run)
+
+```
+## Validation Run: YYYY-MM-DD — <scope, e.g. Tier 3 edge cases>
+
+### Environment
+- Device: <model/emulator name>
+- Android version: <release (API level)>
+- App version: <versionName (versionCode), build flavor, package>
+
+### Results
+- <checklist item>: [PASS/FAIL] — <one-line detail>
+
+### Screenshots/Evidence
+<Log excerpts and uiautomator captures as evidence>
+```
