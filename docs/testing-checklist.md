@@ -186,12 +186,24 @@ uiautomator captures (ground truth, never screenshots): status line
 status `stopped (clean exit)`.
 
 ### Packaging requirements discovered (encoded in the shipped asset)
-- The `unpacked-jre8.tar.gz` mirror asset now carries RUNPATH on every library
-  and binary (bionic ignores `LD_LIBRARY_PATH` when resolving dependencies of
-  dlopened libs — `libnio.so` → `libnet.so` fails without it) and ships all
-  jars unpacked (`lib/`, `lib/ext/`, `lib/security/policy/`) with stale
-  `meta-index` files removed. Catalog sha512 pin updated to that asset; a
-  from-scratch install works end to end.
+- The JRE 8 mirror asset carries RUNPATH on every library and binary (bionic
+  ignores `LD_LIBRARY_PATH` when resolving dependencies of dlopened libs —
+  `libnio.so` → `libnet.so` fails without it), ships **all** jars unpacked
+  (`lib/`, `lib/ext/`, `lib/security/policy/` — 13 pack200 packs outside
+  `lib/` too) with stale `meta-index` files removed.
+
+### Follow-up run: 2026-12-11 — from-scratch acquisition (caught a defect)
+The first "from-scratch install works" claim above was ahead of the evidence:
+each stage had been verified separately, but the whole asset had never been
+acquired into an empty data dir. A true fresh run (`pm clear`, current APK)
+reached the ready state of the *pipeline* (download → SHA-512 → marker →
+`bin/java` runs) but the server crashed at `FileSystems.getFileSystem` — the
+shipped asset still packed `lib/ext/*.jar.pack` + policy packs (zipfs.jar
+invisible → `Provider "jar" not found`). Fix: `unpacked-jre8-v2.tar.gz`
+(sha512 `3b13e402…`), every jar unpacked, no `meta-index`; catalog pinned to
+it (commit `f2b139d`). With the device tree repaired in place, the server
+booted normally past resource loading — this run's ready-line evidence below
+applies to the v2 packaging.
 
 ---
 
