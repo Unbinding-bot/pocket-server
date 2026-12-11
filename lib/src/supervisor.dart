@@ -17,13 +17,21 @@ enum ServerState { stopped, starting, running, crashed }
 /// [stateChanged]. `stop` is the clean-shutdown command: sent to stdin, then
 /// awaited on the process exit.
 class ServerSupervisor {
-  ServerSupervisor({required this.instance, this.onLine});
+  ServerSupervisor({required this.instance, this.onLine, this.readyPattern});
 
   final ServerInstance instance;
 
   /// Called for every console line the server emits (stdout ∪ stderr, in
   /// arrival order). Runs on the UI isolate; keep subscribers fast.
   final void Function(String line)? onLine;
+
+  /// Console line marking the ready line (GLOSSARY: lifecycle). When a line
+  /// matches while the instance is [ServerState.starting], it transitions to
+  /// [ServerState.running]; matching lines after any state change are inert.
+  /// Null (default): no ready detection — the instance stays `starting` until
+  /// it exits, which is right for stand-ins that have no meaningful ready
+  /// line but wrong for the real server.
+  final RegExp? readyPattern;
 
   Process? _process;
   ServerState _state = ServerState.stopped;
@@ -152,6 +160,12 @@ class ServerSupervisor {
   void _onLine(String line) {
     onLine?.call(line);
     if (!_outputController.isClosed) _outputController.add(line);
+    final pattern = readyPattern;
+    if (pattern != null &&
+        _state == ServerState.starting &&
+        pattern.hasMatch(line)) {
+      _setState(ServerState.running);
+    }
   }
 
   void _setState(ServerState s) {

@@ -156,6 +156,7 @@ class _SkeletonScreenState extends State<SkeletonScreen> {
       final supervisor = ServerSupervisor(
         instance: instance,
         onLine: _onConsoleLine,
+        readyPattern: RegExp(r'Done \(.+\)! For help, type "help"'),
       );
       supervisor.stateChanged.listen(_onStateChanged);
 
@@ -194,15 +195,14 @@ class _SkeletonScreenState extends State<SkeletonScreen> {
       _console.add(line);
       if (_console.length > _consoleLines) _console.removeRange(0, _console.length - _consoleLines);
     });
-    // Tier-2 acceptance: surface the ready line as the status.
-    if (line.contains('Done (') && line.contains(')! For help, type "help"')) {
-      setState(() => _status = 'SERVER READY ✓');
-    }
   }
 
   void _onStateChanged(ServerState s) {
     setState(() {
       _serverState = s;
+      // The supervisor's readyPattern turns the vanilla ready line into
+      // `running`; surface it as the Tier-2 acceptance status.
+      if (s == ServerState.running) _status = 'SERVER READY ✓';
       if (s == ServerState.stopped) _status = 'stopped (clean exit)';
       if (s == ServerState.crashed) _status = 'crashed — see console';
     });

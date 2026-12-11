@@ -234,6 +234,35 @@ void main() {
       await supervisor.dispose();
     });
 
+    test('a matching ready line transitions starting → running', () async {
+      final instance = ServerInstance(
+          rootDir: tempDir.path, minecraftVersion: 'test', jdkMajor: 0);
+      await File('${tempDir.path}/server.jar').writeAsString('stub');
+      final supervisor = ServerSupervisor(
+        instance: instance,
+        readyPattern: RegExp(r'fake-server: ready'),
+      );
+
+      final states = <ServerState>[];
+      supervisor.stateChanged.listen(states.add);
+
+      await supervisor.start(
+        command: [...fakeServer],
+        workingDir: tempDir.path,
+        libraryDirs: [],
+      );
+
+      await _waitFor(() => supervisor.state == ServerState.running);
+      expect(supervisor.isRunning, isTrue);
+
+      // Clean shutdown still lands in stopped through the same machine.
+      await supervisor.stop();
+      await _waitFor(() => supervisor.state == ServerState.stopped);
+      expect(
+          states, containsAllInOrder([ServerState.starting, ServerState.running, ServerState.stopped]));
+      await supervisor.dispose();
+    });
+
     test('non-zero exit lands in crashed state with the code preserved', () async {
       final instance = ServerInstance(
           rootDir: tempDir.path, minecraftVersion: 'test', jdkMajor: 0);
