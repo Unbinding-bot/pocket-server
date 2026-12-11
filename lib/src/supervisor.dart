@@ -17,7 +17,12 @@ enum ServerState { stopped, starting, running, crashed }
 /// [stateChanged]. `stop` is the clean-shutdown command: sent to stdin, then
 /// awaited on the process exit.
 class ServerSupervisor {
-  ServerSupervisor({required this.instance, this.onLine, this.readyPattern});
+  ServerSupervisor({
+    required this.instance,
+    this.onLine,
+    this.readyPattern,
+    this.consoleHistoryLimit = 200,
+  });
 
   final ServerInstance instance;
 
@@ -33,9 +38,14 @@ class ServerSupervisor {
   /// line but wrong for the real server.
   final RegExp? readyPattern;
 
+  /// How many recent console lines [recentConsoleLines] keeps. The crash view
+  /// renders these as instance state (T5); the full stream stays on [output].
+  final int consoleHistoryLimit;
+
   Process? _process;
   ServerState _state = ServerState.stopped;
   int? _exitCode;
+  final List<String> _consoleHistory = <String>[];
 
   final _outputController = StreamController<String>.broadcast();
   final _stateController = StreamController<ServerState>.broadcast();
@@ -45,6 +55,15 @@ class ServerSupervisor {
   /// Exit code of the last run: null while running/never-run; the value the
   /// JVM exited with otherwise (0 on clean `stop`, non-zero on crash).
   int? get exitCode => _exitCode;
+
+  /// The most recent [consoleHistoryLimit] console lines, oldest first.
+  /// Unmodifiable: the crash view renders this as instance state (T5 — crash
+  /// captures exit code and the last console lines, not a hidden log).
+  List<String> get recentConsoleLines =>
+      List.unmodifiable(_consoleHistory.length <= consoleHistoryLimit
+          ? _consoleHistory
+          : _consoleHistory.sublist(
+              _consoleHistory.length - consoleHistoryLimit));
 
   /// All console output, broadcast so UI and future log persistence can both
   /// subscribe without stealing from each other.
@@ -75,6 +94,7 @@ class ServerSupervisor {
     }
 
     _exitCode = null;
+    _consoleHistory.clear();
     _setState(ServerState.starting);
 
     try {
@@ -148,6 +168,28 @@ class ServerSupervisor {
     _process?.kill();
   }
 
+  /// Re-pin this instance to a different JDK major (GLOSSARY: Runtime pin).
+  ///
+  /// Refused while the child is alive — the JVM already loaded its class
+  /// libraries; a pin swap mid-run would only take effect after a restart and
+  /// mislead the operator about what is actually executing. While stopped,
+  /// persists the pin and returns a new [ServerInstance] carrying it (the
+  /// existing object's fields are final); the caller swaps its reference.
+  Future<ServerInstance> changeRuntimePin(int jdkMajor) async {
+    if (isRunning) {
+      throw StateError(
+          'Cannot change the runtime pin while the instance is running — '
+          'stop ${instance.minecraftVersion} first (it is currently running '
+          'on JDK ${instance.jdkMajor}).');
+    }
+    await ServerInstance.writeRuntimePin(instance.rootDir, jdkMajor);
+    return ServerInstance(
+      rootDir: instance.rootDir,
+      minecraftVersion: instance.minecraftVersion,
+      jdkMajor: jdkMajor,
+    );
+  }
+
   Future<void> _pump(Stream<List<int>> stream) async {
     await for (final chunk in stream) {
       final text = utf8.decode(chunk, allowMalformed: true);
@@ -158,6 +200,10 @@ class ServerSupervisor {
   }
 
   void _onLine(String line) {
+    _consoleHistory.add(line);
+    if (_consoleHistory.length > consoleHistoryLimit) {
+      _consoleHistory.removeRange(0, _consoleHistory.length - consoleHistoryLimit);
+    }
     onLine?.call(line);
     if (!_outputController.isClosed) _outputController.add(line);
     final pattern = readyPattern;

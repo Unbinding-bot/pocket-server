@@ -174,6 +174,21 @@ void main() {
       expect(argv, contains('-jar'));
       expect(argv[argv.indexOf('-jar') + 1], equals('server.jar'));
     });
+
+    test('runtime pin round-trips through the instance directory', () async {
+      final root = '${tempDir.path}/instances/1.20.5';
+
+      // No pin file: discovery default (null) — the catalog's pin wins.
+      expect(await ServerInstance.readRuntimePin(root), isNull);
+
+      await ServerInstance.writeRuntimePin(root, 17);
+      expect(await ServerInstance.readRuntimePin(root), equals(17));
+
+      // Garbage content reads as null rather than throwing.
+      await File('$root/${ServerInstance.runtimePinFileName}')
+          .writeAsString('not-a-number');
+      expect(await ServerInstance.readRuntimePin(root), isNull);
+    });
   });
 
   group('ServerSupervisor (child-process lifecycle)', () {
@@ -279,6 +294,106 @@ void main() {
       await _waitFor(() => supervisor.state == ServerState.crashed);
       expect(supervisor.exitCode, equals(7));
       await supervisor.dispose();
+    });
+
+    test('crash diagnostics keep the last console lines for the crash view', () async {
+      final instance = ServerInstance(
+          rootDir: tempDir.path, minecraftVersion: 'test', jdkMajor: 0);
+      await File('${tempDir.path}/server.jar').writeAsString('stub');
+      final supervisor = ServerSupervisor(instance: instance);
+
+      // A stand-in that emits five log lines (stdout, like the vanilla
+      // server's console) and then dies with code 3.
+      await supervisor.start(
+        command: [
+          '/bin/sh',
+          '-c',
+          'for i in 1 2 3 4 5; do echo "boom \$i"; done; echo "fatal"; exit 3',
+        ],
+        workingDir: tempDir.path,
+        libraryDirs: [],
+      );
+
+      await _waitFor(() => supervisor.state == ServerState.crashed);
+      // Streams and the exit listener race at process death; wait for the
+      // full history to drain before asserting on its contents.
+      await _waitFor(() => supervisor.recentConsoleLines.contains('fatal'));
+      final lines = supervisor.recentConsoleLines;
+      expect(lines.where((l) => l.startsWith('boom')), hasLength(5));
+      // The supervisor's own exit marker closes the history.
+      expect(lines.last, contains('exited with code 3'));
+      expect(supervisor.exitCode, equals(3));
+      await supervisor.dispose();
+    });
+
+    test('recentConsoleLines is capped and unmodifiable', () async {
+      final instance = ServerInstance(
+          rootDir: tempDir.path, minecraftVersion: 'test', jdkMajor: 0);
+      await File('${tempDir.path}/server.jar').writeAsString('stub');
+      final supervisor = ServerSupervisor(
+        instance: instance,
+        consoleHistoryLimit: 10,
+      );
+
+      // 15 lines: the ring keeps only the most recent 10.
+      await supervisor.start(
+        command: [
+          '/bin/sh',
+          '-c',
+          'for i in \$(seq 1 15); do echo "line \$i"; done; sleep 5',
+        ],
+        workingDir: tempDir.path,
+        libraryDirs: [],
+      );
+
+      await _waitFor(() => supervisor.recentConsoleLines.length == 10);
+      expect(supervisor.recentConsoleLines.first, equals('line 6'));
+      expect(supervisor.recentConsoleLines.last, equals('line 15'));
+      expect(
+        () => supervisor.recentConsoleLines.add('mutate'),
+        throwsA(isA<UnsupportedError>()),
+      );
+      await supervisor.kill();
+      await _waitFor(() => supervisor.state != ServerState.starting);
+      await supervisor.dispose();
+    });
+
+    test('changeRuntimePin is refused while the instance is running', () async {
+      final instance = ServerInstance(
+          rootDir: tempDir.path, minecraftVersion: 'test', jdkMajor: 8);
+      await File('${tempDir.path}/server.jar').writeAsString('stub');
+      final supervisor = ServerSupervisor(instance: instance);
+      await supervisor.start(
+          command: [...fakeServer], workingDir: tempDir.path, libraryDirs: []);
+      await _waitFor(() => supervisor.isRunning);
+
+      await expectLater(
+        supervisor.changeRuntimePin(21),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('running'),
+          ),
+        ),
+      );
+      // The refusal leaves the old pin on disk untouched.
+      expect(await ServerInstance.readRuntimePin(tempDir.path), isNull);
+      await supervisor.stop();
+      await _waitFor(() => supervisor.state == ServerState.stopped);
+      await supervisor.dispose();
+    });
+
+    test('changeRuntimePin while stopped persists the pin and returns the repinned instance', () async {
+      final instance = ServerInstance(
+          rootDir: tempDir.path, minecraftVersion: 'test', jdkMajor: 8);
+      final supervisor = ServerSupervisor(instance: instance);
+
+      final repinned = await supervisor.changeRuntimePin(21);
+
+      expect(repinned.jdkMajor, equals(21));
+      expect(repinned.rootDir, equals(instance.rootDir));
+      expect(await ServerInstance.readRuntimePin(tempDir.path), equals(21));
     });
 
     test('start refuses when server.jar is missing', () async {

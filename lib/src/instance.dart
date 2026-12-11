@@ -21,6 +21,12 @@ class ServerInstance {
   /// instance, named after the Minecraft version it serves).
   static const String instancesDirName = 'instances';
 
+  /// Name of the file inside an instance directory that stores its runtime
+  /// pin (GLOSSARY: Runtime pin) — the JDK major as one line of text.
+  /// Written when the pin changes; read at discovery so a repinned instance
+  /// survives app restarts (the catalog's pin is only the initial default).
+  static const String runtimePinFileName = 'runtime.pin';
+
   /// Absolute path of this instance's working directory — where the server
   /// jar lives, where the JVM starts, where the world is written.
   final String rootDir;
@@ -41,6 +47,22 @@ class ServerInstance {
   /// The instance directory for a given Minecraft version.
   static String instanceDirFor(String appSupportDir, String minecraftVersion) =>
       '$appSupportDir/$instancesDirName/$minecraftVersion';
+
+  /// The runtime pin stored per instance, or null when the instance uses the
+  /// catalog's default pin (file absent) or holds an unparseable value.
+  static Future<int?> readRuntimePin(String instanceRootDir) async {
+    final file = File('$instanceRootDir/$runtimePinFileName');
+    if (!await file.exists()) return null;
+    return int.tryParse((await file.readAsString()).trim());
+  }
+
+  /// Store this instance's runtime pin ([jdkMajor]) to disk.
+  static Future<void> writeRuntimePin(
+      String instanceRootDir, int jdkMajor) async {
+    await Directory(instanceRootDir).create(recursive: true);
+    await File('$instanceRootDir/$runtimePinFileName')
+        .writeAsString('$jdkMajor\n', flush: true);
+  }
 
   /// Create the instance directory and accept the Minecraft EULA on the
   /// player's behalf BEFORE first start: the vanilla server refuses to boot

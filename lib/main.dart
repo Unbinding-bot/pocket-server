@@ -34,9 +34,16 @@ class InstanceCard extends StatelessWidget {
   final VoidCallback? onStop;
   final bool busy;
 
+  /// Crash diagnostics (T5): the exit code and the last console lines of the
+  /// failed run, rendered as state on the card itself — not a hidden log.
+  final int? exitCode;
+  final List<String> crashLines;
+
   const InstanceCard({
     required this.instance,
     required this.state,
+    this.exitCode,
+    this.crashLines = const [],
     this.onStart,
     this.onStop,
     this.busy = false,
@@ -67,9 +74,21 @@ class InstanceCard extends StatelessWidget {
     }
   }
 
+  /// Crash summary as state: exit code plus the last console lines of the
+  /// failed run. Empty when the instance has not crashed.
+  String? _crashDetail() {
+    if (state != ServerState.crashed) return null;
+    final parts = <String>['exit code ${exitCode ?? 'unknown'}'];
+    if (crashLines.isNotEmpty) {
+      parts.add(crashLines.last);
+    }
+    return parts.join(' — ');
+  }
+
   @override
   Widget build(BuildContext context) {
     final color = _stateColor(context);
+    final crashDetail = _crashDetail();
     return Card(
       margin: const EdgeInsets.symmetric(vertical: 4, horizontal: 8),
       child: ListTile(
@@ -77,9 +96,25 @@ class InstanceCard extends StatelessWidget {
           'MC ${instance.minecraftVersion} — ${instance.jdkMajor}',
           style: const TextStyle(fontWeight: FontWeight.bold),
         ),
-        subtitle: Text(
-          'State: ${_stateLabel()}',
-          style: TextStyle(color: color, fontWeight: FontWeight.w500),
+        subtitle: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'State: ${_stateLabel()}',
+              style: TextStyle(color: color, fontWeight: FontWeight.w500),
+            ),
+            if (crashDetail != null)
+              Text(
+                crashDetail,
+                style: TextStyle(
+                  color: color,
+                  fontSize: 12,
+                  fontFamily: 'monospace',
+                ),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+          ],
         ),
         trailing: (state == ServerState.running || state == ServerState.starting)
             ? IconButton(
@@ -124,6 +159,12 @@ Future<List<ServerInstance>> _discoverInstances(MinecraftVersionCatalog? catalog
     } catch (_) {
       // Unparseable version directory name: fall back to JDK 8.
     }
+
+    // A persisted runtime pin (GLOSSARY: Runtime pin) overrides the catalog
+    // default — the pin survives app restarts; the catalog pin is only the
+    // initial default.
+    final storedPin = await ServerInstance.readRuntimePin(dir.path);
+    if (storedPin != null) jdkMajor = storedPin;
 
     final hasJar = await File('${dir.path}/server.jar').exists();
     if (hasJar) {
@@ -615,13 +656,18 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
                 )
               else ...[
                 for (final instance in _instances)
-                  InstanceCard(
-                    instance: instance,
-                    state: _instanceStates[instance.rootDir]!,
-                    onStart: () => _startInstance(instance),
-                    onStop: () => _stopInstance(instance),
-                    busy: _instanceBusy[instance.rootDir]!,
-                  ),
+                  Builder(builder: (_) {
+                    final supervisor = _instanceSupervisors[instance.rootDir];
+                    return InstanceCard(
+                      instance: instance,
+                      state: _instanceStates[instance.rootDir]!,
+                      exitCode: supervisor?.exitCode,
+                      crashLines: supervisor?.recentConsoleLines ?? const [],
+                      onStart: () => _startInstance(instance),
+                      onStop: () => _stopInstance(instance),
+                      busy: _instanceBusy[instance.rootDir]!,
+                    );
+                  }),
               ],
 
               const SizedBox(height: 16),
