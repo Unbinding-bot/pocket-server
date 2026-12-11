@@ -2,8 +2,8 @@
   "minecraft_versions": {
     "1.16.5": {
       "jdk_major": 8,
-      "mirror": "https://github.com/Unbinding-bot/pocket-server/releases/download/jre-mirror/unpacked-jre8.tar.gz",
-      "sha512": "f1ceb9454b17aabea55eb9bc0524050f30fae4c3f4c77f58534f3fbbae9b92491ad3fd513eeeabd08448abba55dab0f3c188352c08dc0488832bb28bd40039a3"
+      "mirror": "https://github.com/Unbinding-bot/pocket-server/releases/download/jre-mirror/unpacked-jre8-v2.tar.gz",
+      "sha512": "3b13e40271260b8263963ee0587f9add6ff9bdb0076953349bc1961b63543d75244647720940dbb74e1a79f33e8de43a13941c9eef1402e81ce456d3f649bc48"
     },
     "1.17": {
       "jdk_major": 17,
