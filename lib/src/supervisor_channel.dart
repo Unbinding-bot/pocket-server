@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:developer' as developer;
 
 import 'package:flutter/services.dart';
 import 'package:pocket_server/src/supervisor.dart';
@@ -66,11 +67,16 @@ class SupervisorChannelClient {
 
   void _setupServiceStateListener() {
     _serviceChannel.setMethodCallHandler((call) async {
-      if (call.method == 'serviceState') {
-        final isRunning = call.arguments as bool;
-        _serviceStateController.add(
-          isRunning ? ServiceState.running : ServiceState.stopped,
-        );
+      try {
+        if (call.method == 'serviceState') {
+          final isRunning = call.arguments as bool;
+          _serviceStateController.add(
+            isRunning ? ServiceState.running : ServiceState.stopped,
+          );
+        }
+      } catch (e, stack) {
+        // Channel error - service may be disconnected. Log but don't crash.
+        developer.log('Service state listener error: $e', stackTrace: stack);
       }
       return null;
     });
@@ -100,6 +106,15 @@ class SupervisorChannelClient {
         .map((event) => event.state);
   }
 
+  /// Parse state name from native code, returning null for unknown values.
+  ServerState? _parseState(String stateName) {
+    try {
+      return ServerState.values.byName(stateName);
+    } catch (e) {
+      return null;
+    }
+  }
+
   Future<dynamic> _handleMethodCall(MethodCall call) async {
     switch (call.method) {
       case 'consoleLine':
@@ -116,12 +131,18 @@ class SupervisorChannelClient {
         final instanceKey = args?['instanceKey'] as String?;
         final stateName = args?['state'] as String?;
         if (instanceKey != null && stateName != null) {
-          _eventController.add(
-            StateChangedEvent(
-              instanceKey: instanceKey,
-              state: ServerState.values.byName(stateName),
-            ),
-          );
+          try {
+            final state = ServerState.values.byName(stateName);
+            _eventController.add(
+              StateChangedEvent(
+                instanceKey: instanceKey,
+                state: state,
+              ),
+            );
+          } catch (e) {
+            // Unknown state from native code - log and skip
+            // (should never happen if native code is correct)
+          }
         }
       case 'exit':
         final args = call.arguments as Map<Object?, Object?>?;
@@ -175,7 +196,7 @@ class SupervisorChannelClient {
       'instanceKey': instanceKey,
     });
     return InstanceStatus(
-      state: ServerState.values.byName(result!['state'] as String),
+      state: _parseState(result!['state'] as String) ?? ServerState.stopped,
       exitCode: result['exitCode'] as int?,
       isRunning: result['isRunning'] as bool,
     );
