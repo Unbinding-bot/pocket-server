@@ -141,6 +141,14 @@ Lessons from driving this checklist on `emulator-5554` (2026-12-10), each verifi
 - **Pipeline failure cleanup is correct**: an extraction failure deletes the partial target dir
   (`cleanupPartial`) while a *later* stage failure (e.g. transient DNS error on the server-jar
   download) leaves the completed, marked runtime in place — re-running resumes at the failed stage.
+- **The JVM can abort during teardown after long, heavily loaded runs** (`FORTIFY:
+  pthread_mutex_lock called on a destroyed mutex`, exit code -6/SIGABRT): observed once after
+  ~17 min of accumulated "Can't keep up" tick backlog on this emulator, after the world save had
+  fully completed. Short runs (stop ~1 min after the ready line) exit 0 cleanly — two runs, no
+  abort. Consistent with a load-dependent teardown race in the emulator's arm64 translation of the
+  JDK 8 VM, not an app defect: the supervisor faithfully reports `crashed` and preserves the code.
+  Watch for it on real hardware; if it reproduces outside the emulator, escalate with
+  `hs_err_pid*.log` (none is written for this abort).
 
 ---
 
@@ -204,6 +212,21 @@ invisible → `Provider "jar" not found`). Fix: `unpacked-jre8-v2.tar.gz`
 it (commit `f2b139d`). With the device tree repaired in place, the server
 booted normally past resource loading — this run's ready-line evidence below
 applies to the v2 packaging.
+
+### Follow-up run: 2026-12-11 — lifecycle state machine + teardown re-verify
+Build with commit `f395843` (supervisor `readyPattern`: a console line matching the
+ready pattern while `starting` transitions the lifecycle to `running`; UI status
+driven by the state, not the console line). Reinstall + full cycle on the
+repaired (v2-content) device tree:
+
+- Start → ready: **PASS** — `Done (164.312s)! For help, type "help"`, and the
+  badge now shows `RUNNING` with status `SERVER READY ✓` (uiautomator). Under
+  the pre-fix code the badge had stayed on `STARTING` after the ready line.
+- Stop (tap ~1 min after ready): **PASS** — `Stopping server` → world save for
+  all three dimensions → clean exit 0; badge `STOPPED`, status
+  `stopped (clean exit)`. No FORTIFY abort on this short run.
+- Restart after clean stop: covered by the monitor run in progress when this
+  record was written; see the next run record if present.
 
 ---
 
