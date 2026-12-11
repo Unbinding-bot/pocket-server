@@ -145,23 +145,47 @@ Lessons from driving this checklist on `emulator-5554` (2026-12-10), each verifi
 
 ## Evidence Recording
 
-After completing Tier 2 validation, record in this file:
+After completing Tier 2 validation, record in this file (the entry below is the
+completed 2026-12-11 run).
 
-```
-## Validation Run: YYYY-MM-DD
+## Validation Run: 2026-12-11 — Tier 2 COMPLETE
 
 ### Environment
-- Device: <model/emulator name>
-- Android version: <version>
-- App version: <version+build>
+- Device: Android emulator (arm64 image, 1 GB RAM)
+- Android version: targetSdk 28 debug build per ADR-0001
+- App version: debug APK, package `com.PocketServer`
 
 ### Results
-- JDK 21 download: [PASS/FAIL]
-- JDK 17 download: [PASS/FAIL] (if tested)
-- Vanilla server creation: [PASS/FAIL]
-- Server start to ready: [PASS/FAIL]
-- Console input (stop): [PASS/FAIL]
+- JDK 8 acquisition through the app pipeline: **PASS** (download → SHA-512 →
+  streamed extraction → `.installed` marker; resumed mid-flight via the
+  416-at-EOF path once)
+- JDK 17/21 acquisition: **PASS** (download/markers only — their VMs cannot
+  start under this emulator's arm64 translation, see findings above)
+- Vanilla server creation (MC 1.16.5, EULA accepted, server.jar fetched +
+  SHA-1 verified): **PASS**
+- Server start to ready (child-process JVM, console streamed to UI):
+  **PASS** — `Done (109.152s)! For help, type "help"` on the regenerated
+  world; earlier cold-boot runs: `Done (574.257s)`, `Done (389.130s)`.
+  The UI showed `SERVER READY ✓` on the ready line.
+- Console input (clean stop via the Stop button): **PASS** — log shows
+  `Stopping server` → `Saving worlds` → `Saving chunks` for all three
+  dimensions → `ThreadedAnvilChunkStorage (...): All chunks are saved`;
+  UI badge `STOPPED`, status `stopped (clean exit)`.
 
-### Screenshots/Evidence
-<Add screenshots or log excerpts as evidence>
+### Evidence (log excerpts)
 ```
+[03:48:44] [Server thread/INFO]: Done (109.152s)! For help, type "help"
+[03:50:47] [Server thread/INFO]: Stopping server
+[03:50:47] [Server thread/INFO]: Saving worlds
+[03:50:57] [Server thread/INFO]: ThreadedAnvilChunkStorage (world): All chunks are saved
+```
+uiautomator captures (ground truth, never screenshots): status badge
+`SERVER READY ✓` while running, then `STOPPED` + `stopped (clean exit)`.
+
+### Packaging requirements discovered (encoded in the shipped asset)
+- The `unpacked-jre8.tar.gz` mirror asset now carries RUNPATH on every library
+  and binary (bionic ignores `LD_LIBRARY_PATH` when resolving dependencies of
+  dlopened libs — `libnio.so` → `libnet.so` fails without it) and ships all
+  jars unpacked (`lib/`, `lib/ext/`, `lib/security/policy/`) with stale
+  `meta-index` files removed. Catalog sha512 pin updated to that asset; a
+  from-scratch install works end to end.
