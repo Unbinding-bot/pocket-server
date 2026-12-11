@@ -20,7 +20,7 @@ void main() {
     expect(find.text('STOPPED'), findsNothing);
   });
 
-  testWidgets('create button is disabled while supervisor running', (tester) async {
+  testWidgets('debug console is hidden before any server runs', (tester) async {
     await tester.pumpWidget(const PocketServerApp());
 
     // No server runs initially; no TextField for commands (debug console hidden).

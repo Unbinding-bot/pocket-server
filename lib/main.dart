@@ -51,7 +51,7 @@ class InstanceCard extends StatelessWidget {
             ? color.secondary
             : state == ServerState.crashed
                 ? color.error
-                : color.surface;
+                : color.onSurfaceVariant;
   }
 
   String _stateLabel() {
@@ -111,7 +111,9 @@ Future<List<ServerInstance>> _discoverInstances(MinecraftVersionCatalog? catalog
   final instances = <ServerInstance>[];
   for (final dir in await instancesDirObj.list().toList()) {
     if (dir is! Directory) continue;
-    final dirName = dir.uri.pathSegments.last;
+    // FIXED: Use trailing-slash-safe name extraction
+    // (dir.uri.pathSegments.last is always "" for directory URIs ending in /)
+    final dirName = dir.path.split(Platform.pathSeparator).last;
     if (dirName.startsWith('.') || dirName == 'lost+found') continue;
 
     // Resolve JDK major from catalog instead of hardcoding 8
@@ -197,37 +199,49 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
   }
 
   Future<void> _refreshInstances() async {
-    final instances = await _discoverInstances(_catalog);
-    setState(() {
-      _instances = instances;
-      // Initialize state maps for new instances or update existing ones
-      for (final instance in instances) {
-        final key = instance.rootDir;
-        if (!_instanceStates.containsKey(key)) {
-          _instanceStates[key] = ServerState.stopped;
+    // FIXED: Add mounted guard and error handling + prune orphaned entries
+    if (!mounted) return;
+    try {
+      final instances = await _discoverInstances(_catalog);
+      setState(() {
+        _instances = instances;
+        // FIXED: Prune orphaned map entries for deleted dirs
+        _instanceStates.removeWhere((key, _) => !_instances.any((i) => i.rootDir == key));
+        _instanceBusy.removeWhere((key, _) => !_instances.any((i) => i.rootDir == key));
+        // Initialize state maps for new instances or update existing ones
+        for (final instance in instances) {
+          final key = instance.rootDir;
+          if (!_instanceStates.containsKey(key)) {
+            _instanceStates[key] = ServerState.stopped;
+          }
+          if (!_instanceBusy.containsKey(key)) {
+            _instanceBusy[key] = false;
+          }
+          if (!_instanceSupervisors.containsKey(key)) {
+            final supervisor = ServerSupervisor(
+              instance: instance,
+              onLine: _onConsoleLine,
+              readyPattern: RegExp(r'Done \(.+\)! For help, type "help"'),
+            );
+            _instanceSupervisors[key] = supervisor;
+            supervisor.stateChanged.listen(
+              (s) => setState(() => _instanceStates[key] = s),
+            );
+          }
         }
-        if (!_instanceBusy.containsKey(key)) {
-          _instanceBusy[key] = false;
-        }
-        if (!_instanceSupervisors.containsKey(key)) {
-          final supervisor = ServerSupervisor(
-            instance: instance,
-            onLine: _onConsoleLine,
-            readyPattern: RegExp(r'Done \(.+\)! For help, type "help"'),
-          );
-          _instanceSupervisors[key] = supervisor;
-          supervisor.stateChanged.listen(
-            (s) => setState(() => _instanceStates[key] = s),
-          );
-        }
+        _status = 'discovered ${instances.length} instance(s)';
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() => _status = 'refresh error: $e');
       }
-      _status = 'discovered ${instances.length} instance(s)';
-    });
+    }
   }
 
   /// Start a single instance
   Future<void> _startInstance(ServerInstance instance) async {
     final key = instance.rootDir;
+    if (!mounted) return;
     if (_instanceBusy[key] == true) return;
     setState(() {
       _instanceBusy[key] = true;
@@ -241,6 +255,7 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
       final entry = _catalog?.find(version);
 
       if (entry == null) {
+        if (!mounted) return;
         setState(() {
           _status = 'no catalog entry for ${instance.minecraftVersion}';
           _instanceBusy[key] = false;
@@ -250,6 +265,7 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
 
       final jar = _catalog?.findServerJar(version);
       if (jar == null) {
+        if (!mounted) return;
         setState(() {
           _status = 'no server jar in catalog for MC $version';
           _instanceBusy[key] = false;
@@ -260,6 +276,7 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
       final runtimeDir = ServerInstance.runtimeDirFor(docs.path, entry.jdkMajor);
       final javaBinary = await ServerInstance.resolveJavaBinary(runtimeDir);
       if (javaBinary == null) {
+        if (!mounted) return;
         setState(() {
           _status = 'java launcher not found in $runtimeDir';
           _instanceBusy[key] = false;
@@ -269,6 +286,7 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
 
       // Preflight: server.jar must exist before starting the JVM.
       if (!await File(instance.serverJarPath).exists()) {
+        if (!mounted) return;
         setState(() {
           _status = 'server.jar missing for MC $version';
           _instanceBusy[key] = false;
@@ -282,23 +300,26 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
         libraryDirs: ServerInstance.libraryDirsForJava(javaBinary),
       );
 
+      if (!mounted) return;
       setState(() {
         _status = 'JVM started — waiting for ready line';
         _instanceStates[key] = supervisor.state;
       });
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _status = 'failed to start instance: $e';
         _instanceBusy[key] = false;
       });
     } finally {
-      setState(() => _instanceBusy[key] = false);
+      if (mounted) setState(() => _instanceBusy[key] = false);
     }
   }
 
   /// Stop a single instance
   Future<void> _stopInstance(ServerInstance instance) async {
     final key = instance.rootDir;
+    if (!mounted) return;
     if (_instanceBusy[key] == true) return;
     setState(() {
       _instanceBusy[key] = true;
@@ -308,16 +329,18 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
     try {
       final supervisor = _instanceSupervisors[key]!;
       await supervisor.stop();
+      if (!mounted) return;
       setState(() {
         _instanceStates[key] = supervisor.state;
         _status = 'instance ${instance.minecraftVersion} stopped';
       });
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _status = 'failed to stop instance: $e';
       });
     } finally {
-      setState(() => _instanceBusy[key] = false);
+      if (mounted) setState(() => _instanceBusy[key] = false);
     }
   }
 
@@ -501,6 +524,8 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
       body: RefreshIndicator(
         onRefresh: _refreshInstances,
         child: SingleChildScrollView(
+          // FIXED: Add physics to enable RefreshIndicator with short content
+          physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.all(16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -560,14 +585,13 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  if (_instances.isNotEmpty)
-                    Expanded(
-                      child: FilledButton.tonalIcon(
-                        onPressed: _busy ? null : _refreshInstances,
-                        icon: const Icon(Icons.refresh),
-                        label: const Text('Refresh'),
-                      ),
+                  Expanded(
+                    child: FilledButton.tonalIcon(
+                      onPressed: _busy ? null : _refreshInstances,
+                      icon: const Icon(Icons.refresh),
+                      label: const Text('Refresh'),
                     ),
+                  ),
                 ],
               ),
 
