@@ -39,6 +39,7 @@ class InstanceCard extends StatelessWidget {
   final ServerState state;
   final VoidCallback? onStart;
   final VoidCallback? onStop;
+  final VoidCallback? onBackup;
   final bool busy;
 
   /// Crash diagnostics (T5): the exit code and the last console lines of the
@@ -53,6 +54,7 @@ class InstanceCard extends StatelessWidget {
     this.crashLines = const [],
     this.onStart,
     this.onStop,
+    this.onBackup,
     this.busy = false,
     super.key,
   });
@@ -93,9 +95,37 @@ class InstanceCard extends StatelessWidget {
   }
 
   @override
+  @override
   Widget build(BuildContext context) {
     final color = _stateColor(context);
     final crashDetail = _crashDetail();
+
+    // Build trailing widgets list
+    final trailingWidgets = <Widget>[];
+
+    if (state == ServerState.running || state == ServerState.starting) {
+      trailingWidgets.add(IconButton(
+        icon: const Icon(Icons.stop),
+        onPressed: busy ? null : onStop,
+      ));
+    } else {
+      trailingWidgets.add(FilledButton.icon(
+        onPressed: busy ? null : onStart,
+        icon: const Icon(Icons.play_arrow),
+        label: const Text('Start'),
+      ));
+    }
+
+    trailingWidgets.add(const SizedBox(width: 4));
+
+    if (onBackup != null) {
+      trailingWidgets.add(IconButton(
+        icon: const Icon(Icons.backup),
+        tooltip: 'Backup World',
+        onPressed: busy ? null : onBackup,
+      ));
+    }
+
     return Card(
       margin: const EdgeInsets.symmetric(vertical: 4, horizontal: 8),
       child: ListTile(
@@ -123,17 +153,10 @@ class InstanceCard extends StatelessWidget {
               ),
           ],
         ),
-        trailing:
-            (state == ServerState.running || state == ServerState.starting)
-            ? IconButton(
-                icon: const Icon(Icons.stop),
-                onPressed: busy ? null : onStop,
-              )
-            : FilledButton.icon(
-                onPressed: busy ? null : onStart,
-                icon: const Icon(Icons.play_arrow),
-                label: const Text('Start'),
-              ),
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: trailingWidgets,
+        ),
       ),
     );
   }
@@ -492,6 +515,16 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
     }
   }
 
+  /// Backup a single instance's world data.
+  Future<void> _backupInstance(ServerInstance instance) async {
+    if (!mounted) return;
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (context) => WorldBackupScreen(instance: instance),
+      ),
+    );
+  }
+
   /// Send a command to a running instance over the supervisor channel (T6).
   Future<void> _sendCommand(String instanceKey) async {
     final controller = _commandControllers[instanceKey];
@@ -817,6 +850,7 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
                     crashLines: _crashLinesFor(instance.rootDir),
                     onStart: () => _startInstance(instance),
                     onStop: () => _stopInstance(instance),
+                    onBackup: () => _backupInstance(instance),
                     busy: _instanceBusy[instance.rootDir] ?? false,
                   ),
 
