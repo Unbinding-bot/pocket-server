@@ -95,7 +95,6 @@ class InstanceCard extends StatelessWidget {
   }
 
   @override
-  @override
   Widget build(BuildContext context) {
     final color = _stateColor(context);
     final crashDetail = _crashDetail();
