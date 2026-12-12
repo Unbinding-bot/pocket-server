@@ -107,6 +107,9 @@ Future<String> acquireComponent({
 /// → atomic rename into place. Every executable or game-data component reaches
 /// the device through this one path (ADR-0004: one acquisition code path).
 ///
+/// If [executableMode] is provided, it is applied to the target file as POSIX
+/// permission bits after download (useful for tunnel binaries).
+///
 /// Returns the final file path ([targetPath]).
 Future<String> acquireFile({
   required String url,
@@ -116,6 +119,7 @@ Future<String> acquireFile({
   http.Client? client,
   int minFreeBytes = kMinFreeSpaceBytes,
   Duration connectTimeout = const Duration(seconds: 30),
+  int? executableMode,
 }) async {
   // Idempotency: existing verified file + sidecar marker is a completed install.
   final marker = File('$targetPath.installed');
@@ -157,6 +161,12 @@ Future<String> acquireFile({
 
     // Atomic move into place, then the marker records completion.
     await File(tempPath).rename(targetPath);
+
+    // Apply executable mode if specified (for tunnel binaries).
+    if (executableMode != null) {
+      _chmodSync(targetPath, executableMode);
+    }
+
     await marker.writeAsString(
       'installed=${DateTime.now().toUtc().toIso8601String()}\nurl=$url\nsha1=$sha1Hash\n',
     );

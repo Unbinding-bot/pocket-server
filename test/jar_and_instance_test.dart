@@ -123,6 +123,26 @@ void main() {
       expect(await File(targetPath).length(), equals(body.length));
       await server.close();
     });
+
+    test('downloaded file keeps the executable bit (tunnel binaries)', () async {
+      final server = FixtureServer();
+      await server.start();
+      final body = 'fake-tunnel-binary'.codeUnits;
+      final url = server.serve('playit', body);
+      final targetPath = '${tempDir.path}/tunnels/playit';
+
+      // Tunnel binaries should be installed with rwxr-xr-x (0o755 = 493 decimal).
+      await acquireFile(
+        url: url,
+        sha1Hash: _sha1Hex(body),
+        targetPath: targetPath,
+        executableMode: 493, // 0o755 in decimal
+      );
+
+      // Check that user execute bit is set (0o100 = 64 for owner execute).
+      expect(_permBits(targetPath) & 73, equals(73));
+      await server.close();
+    });
   });
 
   group('ServerInstance (instance dir + EULA contract)', () {
@@ -561,3 +581,9 @@ Future<void> _waitFor(
 }
 
 String _sha1Hex(List<int> bytes) => sha1.convert(bytes).toString();
+
+/// Low 9 permission bits (rwxrwxrwx) of a path, as `stat` reports them.
+int _permBits(String path) {
+  final result = Process.runSync('stat', ['-c', '%a', path]);
+  return int.parse((result.stdout as String).trim(), radix: 8) & 0x1FF;
+}

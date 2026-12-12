@@ -15,10 +15,14 @@ import 'package:pocket_server/src/supervisor_channel.dart';
 ///   - stop: {instanceKey}
 ///   - sendCommand: {instanceKey, command: "string"}
 ///   - status: {instanceKey} → returns {state: String, exitCode: int?, isRunning: bool}
+///   - startTunnel: {instanceKey, provider, binaryPath, configPath, serverAddress?, secret?}
+///   - stopTunnel: {instanceKey}
 /// - Service pushes:
 ///   - consoleLine: {instanceKey, line: "string"}
 ///   - stateChanged: {instanceKey, state: "stopped|starting|running|crashed"}
 ///   - exit: {instanceKey, exitCode: int}
+///   - tunnelStateChanged: {instanceKey, state: "starting|running|error|stopped"}
+///   - tunnelAddress: {instanceKey, address: "host:port"}
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -334,6 +338,210 @@ void main() {
         );
 
         expect(handlerCalled, isTrue);
+      });
+    });
+
+    group('tunnel lifecycle (T9)', () {
+      test('startTunnel sends provider, configPath, and instanceKey', () async {
+        final instanceKey = '${tempDir.path}/instances/test';
+
+        MethodCall? capturedCall;
+        mockMessenger.setMockMethodCallHandler(channel, (MethodCall call) async {
+          capturedCall = call;
+          return null;
+        });
+
+        final client = SupervisorChannelClient(
+          channel: channel,
+          serviceChannel: MethodChannel('pocket_server/service'),
+        );
+        addTearDown(client.dispose);
+
+        await client.startTunnel(
+          instanceKey: instanceKey,
+          provider: 'playit',
+          binaryPath: '${tempDir.path}/tunnels/playit',
+          configPath: '$instanceKey/playit.toml',
+        );
+
+        expect(capturedCall, isNotNull);
+        expect(capturedCall!.method, equals('startTunnel'));
+        expect(capturedCall!.arguments['instanceKey'], equals(instanceKey));
+        expect(capturedCall!.arguments['provider'], equals('playit'));
+        expect(
+          capturedCall!.arguments['binaryPath'],
+          equals('${tempDir.path}/tunnels/playit'),
+        );
+        expect(
+          capturedCall!.arguments['configPath'],
+          equals('$instanceKey/playit.toml'),
+        );
+      });
+
+      test('startTunnel passes bore server address and optional secret', () async {
+        final instanceKey = '${tempDir.path}/instances/test';
+
+        MethodCall? capturedCall;
+        mockMessenger.setMockMethodCallHandler(channel, (MethodCall call) async {
+          capturedCall = call;
+          return null;
+        });
+
+        final client = SupervisorChannelClient(
+          channel: channel,
+          serviceChannel: MethodChannel('pocket_server/service'),
+        );
+        addTearDown(client.dispose);
+
+        await client.startTunnel(
+          instanceKey: instanceKey,
+          provider: 'bore',
+          binaryPath: '${tempDir.path}/tunnels/bore',
+          configPath: '$instanceKey/tunnel.json',
+          serverAddress: 'bore.pub',
+          secret: 'hunter2',
+        );
+
+        expect(capturedCall!.method, equals('startTunnel'));
+        expect(capturedCall!.arguments['provider'], equals('bore'));
+        expect(capturedCall!.arguments['serverAddress'], equals('bore.pub'));
+        expect(capturedCall!.arguments['secret'], equals('hunter2'));
+      });
+
+      test('startTunnel without secret sends null, not empty string', () async {
+        final instanceKey = '${tempDir.path}/instances/test';
+
+        MethodCall? capturedCall;
+        mockMessenger.setMockMethodCallHandler(channel, (MethodCall call) async {
+          capturedCall = call;
+          return null;
+        });
+
+        final client = SupervisorChannelClient(
+          channel: channel,
+          serviceChannel: MethodChannel('pocket_server/service'),
+        );
+        addTearDown(client.dispose);
+
+        await client.startTunnel(
+          instanceKey: instanceKey,
+          provider: 'bore',
+          binaryPath: '${tempDir.path}/tunnels/bore',
+          configPath: '$instanceKey/tunnel.json',
+          serverAddress: 'my.bore.server',
+        );
+
+        expect(capturedCall!.arguments.containsKey('secret'), isTrue);
+        expect(capturedCall!.arguments['secret'], isNull);
+      });
+
+      test('PlatformException from startTunnel propagates', () async {
+        final instanceKey = '${tempDir.path}/instances/test';
+
+        mockMessenger.setMockMethodCallHandler(channel, (MethodCall call) async {
+          throw PlatformException(code: 'TUNNEL_BINARY_MISSING');
+        });
+
+        final client = SupervisorChannelClient(
+          channel: channel,
+          serviceChannel: MethodChannel('pocket_server/service'),
+        );
+        addTearDown(client.dispose);
+
+        await expectLater(
+          client.startTunnel(
+            instanceKey: instanceKey,
+            provider: 'playit',
+            binaryPath: '${tempDir.path}/tunnels/playit',
+            configPath: '$instanceKey/playit.toml',
+          ),
+          throwsA(
+            isA<PlatformException>().having(
+              (e) => e.code,
+              'code',
+              'TUNNEL_BINARY_MISSING',
+            ),
+          ),
+        );
+      });
+
+      test('stopTunnel sends stopTunnel call with instanceKey', () async {
+        final instanceKey = '${tempDir.path}/instances/test';
+
+        MethodCall? capturedCall;
+        mockMessenger.setMockMethodCallHandler(channel, (MethodCall call) async {
+          capturedCall = call;
+          return null;
+        });
+
+        final client = SupervisorChannelClient(
+          channel: channel,
+          serviceChannel: MethodChannel('pocket_server/service'),
+        );
+        addTearDown(client.dispose);
+
+        await client.stopTunnel(instanceKey);
+
+        expect(capturedCall!.method, equals('stopTunnel'));
+        expect(capturedCall!.arguments['instanceKey'], equals(instanceKey));
+      });
+
+      test('tunnelAddress push lands on tunnelAddressChanges stream', () async {
+        final instanceKey = '${tempDir.path}/instances/test';
+
+        final client = SupervisorChannelClient(
+          channel: channel,
+          serviceChannel: MethodChannel('pocket_server/service'),
+        );
+        addTearDown(client.dispose);
+
+        final addresses = <String>[];
+        client.tunnelAddressChanges(instanceKey).listen(addresses.add);
+
+        final codec = const StandardMethodCodec();
+        final message = codec.encodeMethodCall(
+          MethodCall('tunnelAddress', {
+            'instanceKey': instanceKey,
+            'address': 'example.playit.gg:25565',
+          }),
+        );
+        await mockMessenger.handlePlatformMessage(
+          'pocket_server/supervisor',
+          message,
+          null,
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        expect(addresses, equals(['example.playit.gg:25565']));
+      });
+
+      test('tunnelStateChanged push carries the tunnel state name', () async {
+        final instanceKey = '${tempDir.path}/instances/test';
+
+        final client = SupervisorChannelClient(
+          channel: channel,
+          serviceChannel: MethodChannel('pocket_server/service'),
+        );
+        addTearDown(client.dispose);
+
+        final states = <String>[];
+        client.tunnelStateChanges(instanceKey).listen(states.add);
+
+        final codec = const StandardMethodCodec();
+        final message = codec.encodeMethodCall(
+          MethodCall('tunnelStateChanged', {
+            'instanceKey': instanceKey,
+            'state': 'running',
+          }),
+        );
+        await mockMessenger.handlePlatformMessage(
+          'pocket_server/supervisor',
+          message,
+          null,
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        expect(states, equals(['running']));
       });
     });
   });

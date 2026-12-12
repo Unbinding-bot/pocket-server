@@ -38,6 +38,18 @@ class ExitEvent extends SupervisorEvent {
   ExitEvent({required super.instanceKey, required this.exitCode});
 }
 
+/// Tunnel state change event (starting | running | error | stopped).
+class TunnelStateEvent extends SupervisorEvent {
+  final String state;
+  TunnelStateEvent({required super.instanceKey, required this.state});
+}
+
+/// Tunnel address event (host:port string).
+class TunnelAddressEvent extends SupervisorEvent {
+  final String address;
+  TunnelAddressEvent({required super.instanceKey, required this.address});
+}
+
 /// Channel communication wrapper for the foreground service supervisor.
 /// T6: The supervisor runs in a foreground service (same process, ADR-0007);
 /// the UI talks to it via MethodChannel. This class provides a typed client
@@ -130,6 +142,24 @@ class SupervisorChannelClient {
             ExitEvent(instanceKey: instanceKey, exitCode: exitCode),
           );
         }
+      case 'tunnelStateChanged':
+        final args = call.arguments as Map<Object?, Object?>?;
+        final instanceKey = args?['instanceKey'] as String?;
+        final state = args?['state'] as String?;
+        if (instanceKey != null && state != null) {
+          _eventController.add(
+            TunnelStateEvent(instanceKey: instanceKey, state: state),
+          );
+        }
+      case 'tunnelAddress':
+        final args = call.arguments as Map<Object?, Object?>?;
+        final instanceKey = args?['instanceKey'] as String?;
+        final address = args?['address'] as String?;
+        if (instanceKey != null && address != null) {
+          _eventController.add(
+            TunnelAddressEvent(instanceKey: instanceKey, address: address),
+          );
+        }
     }
     return null;
   }
@@ -171,6 +201,57 @@ class SupervisorChannelClient {
   /// Stop an instance through the supervisor service.
   Future<void> stopInstance(String instanceKey) async {
     await _channel.invokeMethod('stop', {'instanceKey': instanceKey});
+  }
+
+  /// Start a tunnel for an instance through the supervisor service.
+  ///
+  /// For bore provider, [serverAddress] is required (the relay server hostname)
+  /// and [secret] is optional for authentication. For playit, only [provider],
+  /// [binaryPath], and [configPath] are needed.
+  Future<void> startTunnel({
+    required String instanceKey,
+    required String provider,
+    required String binaryPath,
+    required String configPath,
+    String? serverAddress,
+    String? secret,
+  }) async {
+    final args = {
+      'instanceKey': instanceKey,
+      'provider': provider,
+      'binaryPath': binaryPath,
+      'configPath': configPath,
+      if (serverAddress != null) 'serverAddress': serverAddress,
+      'secret': secret,
+    };
+    await _channel.invokeMethod('startTunnel', args);
+  }
+
+  /// Stop a tunnel for an instance through the supervisor service.
+  Future<void> stopTunnel(String instanceKey) async {
+    await _channel.invokeMethod('stopTunnel', {'instanceKey': instanceKey});
+  }
+
+  /// Stream of tunnel state changes pushed from the service for [instanceKey].
+  Stream<String> tunnelStateChanges(String instanceKey) {
+    return events
+        .where(
+          (event) =>
+              event is TunnelStateEvent && event.instanceKey == instanceKey,
+        )
+        .cast<TunnelStateEvent>()
+        .map((event) => event.state);
+  }
+
+  /// Stream of tunnel address changes pushed from the service for [instanceKey].
+  Stream<String> tunnelAddressChanges(String instanceKey) {
+    return events
+        .where(
+          (event) =>
+              event is TunnelAddressEvent && event.instanceKey == instanceKey,
+        )
+        .cast<TunnelAddressEvent>()
+        .map((event) => event.address);
   }
 
   /// Send a command to a running instance.

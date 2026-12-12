@@ -3,17 +3,26 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:pocket_server/src/model/minecraft_version.dart';
 import 'package:pocket_server/src/model/server_jar.dart';
+import 'package:pocket_server/src/model/tunnel_provider.dart';
 
 /// The version catalog: Minecraft version → required runtime, and
 /// Minecraft version → vanilla server jar download.
 @immutable
 class MinecraftVersionCatalog {
-  const MinecraftVersionCatalog(this.versions, {this.serverJars = const {}});
+  const MinecraftVersionCatalog(
+    this.versions, {
+    this.serverJars = const {},
+    this.tunnelProviders = const {},
+  });
 
   final Map<MinecraftVersion, VersionData> versions;
 
   /// Vanilla server jar download per Minecraft version (exact keys only).
   final Map<MinecraftVersion, ServerJarData> serverJars;
+
+  /// Tunnel provider binary downloads, keyed by provider name
+  /// ('playit', 'bore').
+  final Map<String, TunnelProviderData> tunnelProviders;
 
   /// Find the version data for a given Minecraft version string.
   /// Throws an [ArgumentError] if the version is completely unsupported.
@@ -66,6 +75,7 @@ class MinecraftVersionCatalog {
   factory MinecraftVersionCatalog.fromJson(Map<String, dynamic> json) {
     final map = json['minecraft_versions'] as Map<String, dynamic>;
     final jars = json['server_jars'] as Map<String, dynamic>?;
+    final tunnels = json['tunnel_providers'] as Map<String, dynamic>?;
     return MinecraftVersionCatalog(
       map.map(
         (k, v) => MapEntry(
@@ -79,6 +89,14 @@ class MinecraftVersionCatalog {
               (k, v) => MapEntry(
                 MinecraftVersion.parse(k),
                 ServerJarData.fromJson(v as Map<String, dynamic>),
+              ),
+            ),
+      tunnelProviders: tunnels == null
+          ? const {}
+          : tunnels.map(
+              (k, v) => MapEntry(
+                k,
+                TunnelProviderData.fromJson(v as Map<String, dynamic>),
               ),
             ),
     );

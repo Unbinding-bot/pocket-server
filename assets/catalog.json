@@ -32,5 +32,15 @@
       "sha1": "79493072f65e17243fd36a699c9a96b4381feb91",
       "size": 51424012
     }
+  },
+  "tunnel_providers": {
+    "playit": {
+      "url": "https://github.com/Unbinding-bot/pocket-server/releases/download/jre-mirror/playit-aarch64-linux",
+      "sha1": "0000000000000000000000000000000000000000"
+    },
+    "bore": {
+      "url": "https://github.com/Unbinding-bot/pocket-server/releases/download/jre-mirror/bore-aarch64-linux",
+      "sha1": "0000000000000000000000000000000000000000"
+    }
   }
 }

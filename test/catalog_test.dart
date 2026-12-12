@@ -95,6 +95,41 @@ void main() {
     },
   );
 
+  group('tunnel_providers section (T9)', () {
+    test('fromJson parses each provider to url + sha1', () {
+      final catalog = MinecraftVersionCatalog.fromJson({
+        'minecraft_versions': {
+          '1.20.5': {'jdk_major': 21, 'mirror': '', 'sha512': ''},
+        },
+        'tunnel_providers': {
+          'playit': {
+            'url': 'https://example.com/playit-aarch64-linux',
+            'sha1': 'a' * 40,
+          },
+          'bore': {
+            'url': 'https://example.com/bore-aarch64-linux',
+            'sha1': 'b' * 40,
+          },
+        },
+      });
+
+      expect(catalog.tunnelProviders, hasLength(2));
+      final playit = catalog.tunnelProviders['playit']!;
+      expect(playit.url, equals('https://example.com/playit-aarch64-linux'));
+      expect(playit.sha1, hasLength(40));
+      expect(catalog.tunnelProviders['bore'], isNotNull);
+    });
+
+    test('missing tunnel_providers parses as empty', () {
+      final catalog = MinecraftVersionCatalog.fromJson({
+        'minecraft_versions': {
+          '1.20.5': {'jdk_major': 21, 'mirror': '', 'sha512': ''},
+        },
+      });
+      expect(catalog.tunnelProviders, isEmpty);
+    });
+  });
+
   group('bundled catalog.json (regression: real asset parses end to end)', () {
     final json =
         jsonDecode(File('assets/catalog.json').readAsStringSync())
@@ -124,6 +159,19 @@ void main() {
           ),
         );
         expect(entry.sha512, hasLength(128));
+      }
+    });
+
+    test('tunnel providers point at the release assets with SHA-1 hashes', () {
+      expect(catalog.tunnelProviders.keys, containsAll(['playit', 'bore']));
+      for (final entry in catalog.tunnelProviders.values) {
+        expect(
+          entry.url,
+          startsWith(
+            'https://github.com/Unbinding-bot/pocket-server/releases/download/jre-mirror/',
+          ),
+        );
+        expect(entry.sha1, hasLength(40));
       }
     });
   });

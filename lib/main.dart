@@ -232,6 +232,8 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
   final Map<String, int?> _instanceExitCodes = {};
   final Map<String, List<String>> _instanceConsoleLines = {};
   final Map<String, TextEditingController> _commandControllers = {};
+  final Map<String, String?> _instanceTunnelStates = {};
+  final Map<String, String?> _instanceTunnelAddresses = {};
 
   /// Console lines kept per instance in the UI (the service keeps its own
   /// history with the same limit for reconnects).
@@ -298,6 +300,12 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
           _instanceExitCodes[instanceKey] = exitCode;
           _instanceBusy[instanceKey] = false;
         });
+      case TunnelStateEvent(:final instanceKey, :final state):
+        // Tunnel state changes - stored for later UI display
+        _instanceTunnelStates[instanceKey] = state;
+      case TunnelAddressEvent(:final instanceKey, :final address):
+        // Tunnel address available for display in server card
+        _instanceTunnelAddresses[instanceKey] = address;
     }
   }
 

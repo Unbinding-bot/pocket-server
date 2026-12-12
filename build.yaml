@@ -1,0 +1,10 @@
+targets:
+  $default:
+    sources:
+      exclude:
+        - test/**
+        - "**/*_test.dart"
+      include:
+        - lib/**
+        - assets/**
+        - "$package$"
