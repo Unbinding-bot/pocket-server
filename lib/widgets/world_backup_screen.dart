@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:archive/archive.dart';
 import 'package:material_ui/material_ui.dart';
@@ -155,9 +156,9 @@ class _WorldBackupScreenState extends State<WorldBackupScreen> {
       }
     }
 
-    // Write the zip file
-    final zipEncoder = ZipEncoder();
-    final encoded = zipEncoder.encode(archive);
+    // Encoding the archive is CPU-bound and can take seconds for large
+    // worlds — run it in a background isolate so the UI stays responsive.
+    final encoded = await Isolate.run(() => ZipEncoder().encode(archive));
 
     if (encoded != null) {
       final outputFile = File(backupPath);
@@ -184,14 +185,14 @@ class _WorldBackupScreenState extends State<WorldBackupScreen> {
           (d) => d.path.toLowerCase().contains('download'),
           orElse: () => externalDirs.first,
         );
-        return '$downloadsDir/PocketServer/backups';
+        return '${downloadsDir.path}/PocketServer/backups';
       }
     } catch (_) {
       // Fall back to app's document directory
     }
 
     final docs = await getApplicationDocumentsDirectory();
-    return '$docs/backups';
+    return '${docs.path}/backups';
   }
 
   String _formatBytes(int bytes) {

@@ -240,7 +240,6 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
   // Channel client for foreground service communication (T6): the one path
   // to the supervisor — no in-process fallback (ADR-0007).
   late final SupervisorChannelClient _channelClient;
-  StreamSubscription<ServiceState>? _serviceStateSubscription;
   StreamSubscription<SupervisorEvent>? _eventsSubscription;
 
   @override
@@ -261,16 +260,10 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
 
     // Pushed lifecycle + console events from the service (T6).
     _eventsSubscription = _channelClient.events.listen(_onSupervisorEvent);
-
-    // Service announcements: resync instance states when it starts.
-    _serviceStateSubscription = _channelClient.serviceState().listen((state) {
-      if (state == ServiceState.running) _refreshInstances();
-    });
   }
 
   @override
   void dispose() {
-    _serviceStateSubscription?.cancel();
     _eventsSubscription?.cancel();
     _channelClient.dispose();
     for (final controller in _commandControllers.values) {
@@ -578,7 +571,7 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
     });
 
     try {
-      await _acquireAllLegacy(entry, jar);
+      await _acquireAllLegacy(entry, jar, version);
 
       final docs = await getApplicationSupportDirectory();
       final instanceDir = ServerInstance.instanceDirFor(docs.path, version);
@@ -641,12 +634,16 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
     }
   }
 
-  Future<void> _acquireAllLegacy(VersionData entry, ServerJarData jar) async {
+  Future<void> _acquireAllLegacy(
+    VersionData entry,
+    ServerJarData jar,
+    String version,
+  ) async {
     final docs = await getApplicationSupportDirectory();
     final runtimeDir = ServerInstance.runtimeDirFor(docs.path, entry.jdkMajor);
 
     setState(() {
-      _status = 'acquiring jdk${entry.jdkMajor} for MC $_selectedVersion…';
+      _status = 'acquiring jdk${entry.jdkMajor} for MC $version…';
       _progress = 0;
     });
 
@@ -667,7 +664,7 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
       url: jar.url,
       sha1Hash: jar.sha1,
       targetPath:
-          '${ServerInstance.instanceDirFor(docs.path, _selectedVersion!)}/server.jar',
+          '${ServerInstance.instanceDirFor(docs.path, version)}/server.jar',
       onProgress: (p) => setState(() => _progress = p),
     );
   }
@@ -725,20 +722,6 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
               );
             },
           ),
-          if (_instances.isNotEmpty)
-            IconButton(
-              icon: const Icon(Icons.backup),
-              tooltip: 'Backup World',
-              onPressed: () {
-                // Backup the first instance (or user could select which one)
-                final instance = _instances.first;
-                Navigator.of(context).push(
-                  MaterialPageRoute(
-                    builder: (context) => WorldBackupScreen(instance: instance),
-                  ),
-                );
-              },
-            ),
         ],
       ),
       body: RefreshIndicator(

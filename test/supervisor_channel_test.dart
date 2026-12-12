@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pocket_server/src/supervisor.dart';
+import 'package:pocket_server/src/supervisor_channel.dart';
 
 /// Channel contract tests for the foreground service supervisor channel.
 /// These tests verify the message shapes for UI↔service communication.
@@ -185,6 +187,52 @@ void main() {
         expect(result['state'], equals('stopped'));
         expect(result['exitCode'], equals(0));
         expect(result['isRunning'], isFalse);
+      });
+
+      test('client getStatus decodes the codec-roundtripped map', () async {
+        // The mock handler's return value travels through the
+        // StandardMessageCodec like a real platform call, so the map arrives
+        // as Map<Object?, Object?> — the client must not cast it to
+        // Map<String, dynamic>.
+        mockMessenger.setMockMethodCallHandler(channel, (
+          MethodCall call,
+        ) async {
+          expect(call.method, equals('status'));
+          expect(call.arguments['instanceKey'], equals('test'));
+          return {'state': 'running', 'exitCode': null, 'isRunning': true};
+        });
+
+        final client = SupervisorChannelClient(
+          channel: channel,
+          serviceChannel: MethodChannel('pocket_server/service'),
+        );
+        addTearDown(client.dispose);
+
+        final status = await client.getStatus('test');
+
+        expect(status.state, equals(ServerState.running));
+        expect(status.exitCode, isNull);
+        expect(status.isRunning, isTrue);
+      });
+
+      test('client getStatus reports crashed state and exit code', () async {
+        mockMessenger.setMockMethodCallHandler(channel, (
+          MethodCall call,
+        ) async {
+          return {'state': 'crashed', 'exitCode': 1, 'isRunning': false};
+        });
+
+        final client = SupervisorChannelClient(
+          channel: channel,
+          serviceChannel: MethodChannel('pocket_server/service'),
+        );
+        addTearDown(client.dispose);
+
+        final status = await client.getStatus('test');
+
+        expect(status.state, equals(ServerState.crashed));
+        expect(status.exitCode, equals(1));
+        expect(status.isRunning, isFalse);
       });
     });
 

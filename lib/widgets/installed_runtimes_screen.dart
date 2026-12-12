@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:pocket_server/src/catalog.dart';
 import 'package:pocket_server/src/instance.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -43,6 +44,7 @@ class _InstalledRuntimesScreenState extends State<InstalledRuntimesScreen> {
   List<InstalledRuntime> _runtimes = [];
   bool _busy = false;
   String _status = '';
+  MinecraftVersionCatalog? _catalog;
 
   @override
   void initState() {
@@ -57,6 +59,14 @@ class _InstalledRuntimesScreenState extends State<InstalledRuntimesScreen> {
     });
 
     try {
+      // Load the catalog first (best effort): it supplies the default JDK
+      // pin for instances that never wrote a runtime.pin.
+      try {
+        _catalog = await MinecraftVersionCatalog.loadFromBundle();
+      } catch (_) {
+        // Bundle catalog unavailable — fall back to the hardcoded default.
+      }
+
       final docs = await getApplicationSupportDirectory();
       final runtimesDir = Directory('${docs.path}/${ServerInstance.runtimesDirName}');
 
@@ -135,7 +145,17 @@ class _InstalledRuntimesScreenState extends State<InstalledRuntimesScreen> {
       final hasJar = await File('${dir.path}/server.jar').exists();
       if (!hasJar) continue;
 
-      final jdkMajor = await ServerInstance.readRuntimePin(dir.path) ?? 8;
+      // Catalog default first (mirrors main.dart's discovery), then a
+      // persisted runtime.pin overrides it.
+      int jdkMajor = 8;
+      try {
+        final versionEntry = _catalog?.find(dirName);
+        if (versionEntry != null) jdkMajor = versionEntry.jdkMajor;
+      } catch (_) {
+        // Unparseable version directory name: fall back to JDK 8.
+      }
+      final storedPin = await ServerInstance.readRuntimePin(dir.path);
+      if (storedPin != null) jdkMajor = storedPin;
       instances.add(ServerInstance(
         rootDir: dir.path,
         minecraftVersion: dirName,
@@ -156,12 +176,6 @@ class _InstalledRuntimesScreenState extends State<InstalledRuntimesScreen> {
     try {
       // Remove the directory
       await runtime.directory.delete(recursive: true);
-
-      // Clean up any orphan .installed markers
-      final marker = File('${runtime.directory.path}/.installed');
-      if (await marker.exists()) {
-        await marker.delete();
-      }
 
       await _loadRuntimes();
     } catch (e) {

@@ -78,6 +78,9 @@ class SupervisorService : Service() {
     private val instanceStates = ConcurrentHashMap<String, ServerState>()
     private val instanceProcesses = ConcurrentHashMap<String, ProcessHolder>()
     private val instanceConsoleHistory = ConcurrentHashMap<String, MutableList<String>>()
+    // Last observed exit code per instance, kept after the ProcessHolder is
+    // removed so status queries for a finished instance still report it.
+    private val lastExitCodes = ConcurrentHashMap<String, Int>()
     private val running = AtomicBoolean(false)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val readyPattern = Regex(READY_REGEX)
@@ -215,7 +218,7 @@ class SupervisorService : Service() {
                 result.success(
                     mapOf(
                         "state" to (instanceStates[instanceKey] ?: ServerState.STOPPED).name.lowercase(),
-                        "exitCode" to holder?.exitCode,
+                        "exitCode" to (holder?.exitCode ?: lastExitCodes[instanceKey]),
                         "isRunning" to (holder?.process?.isAlive == true)
                     )
                 )
@@ -289,6 +292,7 @@ class SupervisorService : Service() {
         Thread {
             val exitCode = process.waitFor()
             holder.exitCode = exitCode
+            lastExitCodes[instanceKey] = exitCode
             runCatching { holder.stdin.close() }
             instanceProcesses.remove(instanceKey)
             Log.d(TAG, "Instance $instanceKey exited with code $exitCode")

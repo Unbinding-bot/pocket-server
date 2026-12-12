@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:developer' as developer;
 
 import 'package:flutter/services.dart';
 import 'package:pocket_server/src/supervisor.dart';
@@ -46,44 +45,19 @@ class ExitEvent extends SupervisorEvent {
 class SupervisorChannelClient {
   final MethodChannel _channel;
   final MethodChannel _serviceChannel;
-  final StreamController<ServiceState> _serviceStateController;
   final StreamController<SupervisorEvent> _eventController;
   bool _disposed = false;
 
   SupervisorChannelClient({
     required MethodChannel channel,
     required MethodChannel serviceChannel,
-    StreamController<ServiceState>? serviceStateController,
     StreamController<SupervisorEvent>? eventController,
   }) : _channel = channel,
        _serviceChannel = serviceChannel,
-       _serviceStateController =
-           serviceStateController ?? StreamController.broadcast(),
        _eventController = eventController ?? StreamController.broadcast() {
     // Set up handlers for push events from the service.
     _channel.setMethodCallHandler(_handleMethodCall);
-    _setupServiceStateListener();
   }
-
-  void _setupServiceStateListener() {
-    _serviceChannel.setMethodCallHandler((call) async {
-      try {
-        if (call.method == 'serviceState') {
-          final isRunning = call.arguments as bool;
-          _serviceStateController.add(
-            isRunning ? ServiceState.running : ServiceState.stopped,
-          );
-        }
-      } catch (e, stack) {
-        // Channel error - service may be disconnected. Log but don't crash.
-        developer.log('Service state listener error: $e', stackTrace: stack);
-      }
-      return null;
-    });
-  }
-
-  /// Stream of service running state.
-  Stream<ServiceState> serviceState() => _serviceStateController.stream;
 
   /// All push events from the supervisor (console lines, state changes,
   /// exits), regardless of instance. Filter by [SupervisorEvent.instanceKey]
@@ -161,6 +135,11 @@ class SupervisorChannelClient {
   }
 
   /// Start an instance through the supervisor service.
+  ///
+  /// On a cold start `startService()` returns before the service's onCreate
+  /// has registered its channel handler, so the first `start` call can fail
+  /// with `SERVICE_NOT_READY`. Retries with backoff until the service is
+  /// ready or the deadline passes.
   Future<void> startInstance({
     required String instanceKey,
     required List<String> command,
@@ -169,12 +148,24 @@ class SupervisorChannelClient {
   }) async {
     // Ensure service is running before starting instance.
     await startForegroundService();
-    await _channel.invokeMethod('start', {
-      'instanceKey': instanceKey,
-      'command': command,
-      'workingDir': workingDir,
-      'libraryDirs': libraryDirs,
-    });
+
+    const maxAttempts = 10;
+    var delay = const Duration(milliseconds: 100);
+    for (var attempt = 1; ; attempt++) {
+      try {
+        await _channel.invokeMethod('start', {
+          'instanceKey': instanceKey,
+          'command': command,
+          'workingDir': workingDir,
+          'libraryDirs': libraryDirs,
+        });
+        return;
+      } on PlatformException catch (e) {
+        if (e.code != 'SERVICE_NOT_READY' || attempt >= maxAttempts) rethrow;
+      }
+      await Future<void>.delayed(delay);
+      delay *= 2;
+    }
   }
 
   /// Stop an instance through the supervisor service.
@@ -195,13 +186,17 @@ class SupervisorChannelClient {
 
   /// Get the current status of an instance.
   Future<InstanceStatus> getStatus(String instanceKey) async {
-    final result = await _channel.invokeMethod<Map<String, dynamic>>('status', {
+    // StandardMessageCodec decodes maps as Map<Object?, Object?> — a typed
+    // Map<String, dynamic> cast would throw on real device calls.
+    final result =
+        await _channel.invokeMethod<Map<Object?, Object?>>('status', {
       'instanceKey': instanceKey,
     });
     return InstanceStatus(
-      state: _parseState(result!['state'] as String) ?? ServerState.stopped,
-      exitCode: result['exitCode'] as int?,
-      isRunning: result['isRunning'] as bool,
+      state: _parseState(result?['state'] as String? ?? '') ??
+          ServerState.stopped,
+      exitCode: result?['exitCode'] as int?,
+      isRunning: result?['isRunning'] as bool? ?? false,
     );
   }
 
@@ -239,14 +234,9 @@ class SupervisorChannelClient {
     if (_disposed) return;
     _disposed = true;
     _channel.setMethodCallHandler(null);
-    _serviceChannel.setMethodCallHandler(null);
-    _serviceStateController.close();
     _eventController.close();
   }
 }
-
-/// Service running state.
-enum ServiceState { stopped, running }
 
 /// Status result from the supervisor service.
 class InstanceStatus {
