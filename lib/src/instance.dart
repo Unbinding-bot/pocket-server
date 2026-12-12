@@ -15,7 +15,7 @@ class ServerInstance {
 
   /// Name of the app directory holding installed runtime archives' contents
   /// (one subdir per JDK major: `jdk8`, `jdk17`, `jdk21`).
-  static const String runtimesDirName = 'routines';
+  static const String runtimesDirName = 'runtimes';
 
   /// Name of the app directory holding server instances (one subdir per
   /// instance, named after the Minecraft version it serves).

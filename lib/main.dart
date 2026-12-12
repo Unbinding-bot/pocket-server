@@ -11,7 +11,9 @@ import 'package:pocket_server/src/model/server_jar.dart';
 import 'package:pocket_server/src/pipeline.dart';
 import 'package:pocket_server/src/supervisor.dart';
 import 'package:pocket_server/src/supervisor_channel.dart';
+import 'package:pocket_server/widgets/installed_runtimes_screen.dart';
 import 'package:pocket_server/widgets/server_creation_wizard.dart';
+import 'package:pocket_server/widgets/world_backup_screen.dart';
 
 void main() => runApp(const PocketServerApp());
 
@@ -677,7 +679,36 @@ class _InstanceListScreenState extends State<InstanceListScreen> {
     final catalog = _catalog;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('PocketServer')),
+      appBar: AppBar(
+        title: const Text('PocketServer'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.memory),
+            tooltip: 'Installed Runtimes',
+            onPressed: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (context) => const InstalledRuntimesScreen(),
+                ),
+              );
+            },
+          ),
+          if (_instances.isNotEmpty)
+            IconButton(
+              icon: const Icon(Icons.backup),
+              tooltip: 'Backup World',
+              onPressed: () {
+                // Backup the first instance (or user could select which one)
+                final instance = _instances.first;
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (context) => WorldBackupScreen(instance: instance),
+                  ),
+                );
+              },
+            ),
+        ],
+      ),
       body: RefreshIndicator(
         onRefresh: _refreshInstances,
         child: SingleChildScrollView(
